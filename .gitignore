@@ -11,3 +11,4 @@ out/
 !examples/**/*.mp4
 .DS_Store
 !examples/*.mp4
+.fast/
