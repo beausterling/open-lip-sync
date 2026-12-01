@@ -332,10 +332,12 @@ def placements(track: dict, mouth_scale: float = 1.0, profile_at: float = 70.0, 
             x = f["x"]
             lp = lips_all[i] if i < len(lips_all) else None
             if lp and abs(t) > 45:
-                # side on, the real lips stick out past the inner lip line: put the
-                # cartoon's front edge at the very front of the lips so it covers them
+                # side on, put the cartoon's front edge on the face line the lip cover
+                # redraws (just behind the real lips' front edge), so it neither sits
+                # inside the cheek nor sticks out into the background
                 xs = [q[0] for q in lp]
                 front = max(xs) if t > 0 else min(xs)
+                front -= math.copysign(0.22 * (max(xs) - min(xs)), t)
                 x += (front - x) * min(1.0, (abs(t) - 45) / 35)
             out.append({"x": x - drop * math.sin(ang), "y": f["y"] + drop * math.cos(ang),
                         "width": width, "angle": f["angle"] * trust, "turn": t})

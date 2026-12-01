@@ -223,31 +223,53 @@ class MouthCover:
         lc = (pts.max(0) + pts.min(0)) / 2
 
         fill = None
+        sgn = math.copysign(1, turn)
+        # turned away from the camera, background shows past the face's edge. Read its colour
+        # well out in front of the lips (past the nose), so the cover never smears skin onto it
+        # and pixels that already are background are left alone.
+        bg = bgness = None
+        if abs(turn) > 25:
+            far = max(lip_w, lip_h) * 1.5 + w * 0.5 + 4 * feather
+            fc = (x0 + w / 2 + ax[0] * sgn * far, y0 + h / 2 + ax[1] * sgn * far)
+            if w / 2 < fc[0] < W - w / 2 and h / 2 < fc[1] < H - h / 2:
+                patch = cv2.getRectSubPix(frame, (w, h), fc).astype(np.float32)
+                med = np.median(patch.reshape(-1, 3), 0)
+                off = np.abs(patch - med).sum(-1)
+                if np.median(off) < 12:                   # a plain backdrop, not more of the scene
+                    patch[off > 30] = med
+                    bg = cv2.GaussianBlur(patch, (0, 0), max(2.0, 0.5 * h))
+                    bgness = np.exp(-(np.abs(roi - bg).sum(-1) / 36.0) ** 2)
+                    bgness = cv2.GaussianBlur(bgness, (0, 0), 1.0)[..., None]
         if side_on > 0:
             # side on: redraw the profile without lips. A straight face line runs down the
-            # face's "down" axis, set back a little from the lips' front edge. In front of it
-            # is background, filled only from the background; behind it is skin, filled only
-            # from the skin, with the cheek's stubble laid over it.
-            sgn = math.copysign(1, turn)
+            # face's "down" axis, set back a little from the lips' front edge. In front of it is
+            # background; behind it is the cheek's own skin and stubble, Poisson-blended in.
             f = (pts @ ax).max() if sgn > 0 else (pts @ ax).min()
             line = f - sgn * 0.22 * lip_w
             yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
             d = ((xx * ax[0] + yy * ax[1]) - line) * sgn          # > 0 is in front of the face
             crop = np.ascontiguousarray(frame[y0:y1, x0:x1])
             hb = hard > 0
-            bg = cv2.inpaint(crop, ((hb | (d <= 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
-            bg = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), max(1.0, 0.3 * lip_h))
+            if bg is None:
+                bg = cv2.inpaint(crop, ((hb | (d <= 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+                bg = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), max(1.0, 0.3 * lip_h))
             sk = cv2.inpaint(crop, ((hb | (d > 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
-            low = max(1.5, 0.35 * lip_h)
-            sk = cv2.GaussianBlur(sk.astype(np.float32), (0, 0), low)
+            sk = cv2.GaussianBlur(sk.astype(np.float32), (0, 0), max(1.5, 0.35 * lip_h))
             back = lip_w * 0.9 + 3 * feather
             bc = (x0 + w / 2 - ax[0] * sgn * back, y0 + h / 2 - ax[1] * sgn * back)
-            if w / 2 < bc[0] < W - w / 2 and h / 2 < bc[1] < H - h / 2:
-                src = cv2.getRectSubPix(frame, (w, h), bc).astype(np.float32)
-                src_low = cv2.GaussianBlur(src, (0, 0), low)
-                like = np.exp(-(np.abs(src_low - sk).sum(-1) / 90.0) ** 2)
-                like = cv2.GaussianBlur(like, (0, 0), 2)[..., None]
-                sk = sk + (src - src_low) * like
+            skin_mask = (hb & (d <= feather)).astype(np.uint8) * 255
+            bx, by, bw, bh = cv2.boundingRect(skin_mask)
+            if (w / 2 < bc[0] < W - w / 2 and h / 2 < bc[1] < H - h / 2 and bw > 2 and bh > 2
+                    and bx > 0 and by > 0 and bx + bw < w and by + bh < h):
+                # the clone's edge on the front side would be lips: give it filled-in skin instead
+                dest = np.ascontiguousarray(frame[y0:y1, x0:x1]).copy()
+                dest[hb & (d > feather)] = np.clip(sk[hb & (d > feather)], 0, 255).astype(np.uint8)
+                src = cv2.getRectSubPix(frame, (w, h), bc)
+                try:
+                    sk = cv2.seamlessClone(src, dest, skin_mask, (bx + bw // 2, by + bh // 2),
+                                           cv2.NORMAL_CLONE).astype(np.float32)
+                except cv2.error:
+                    pass
             m = np.clip(d / max(1.0, feather * 0.8) * 0.5 + 0.5, 0, 1)[..., None]
             fill = bg * m + sk * (1 - m)
         if side_on < 1:
@@ -285,6 +307,8 @@ class MouthCover:
                 k = self.keep * side_on
                 fill = fill * (1 - k) + warped * k
         self.prev = (fill, x0, y0, float(lc[0]), float(lc[1]))
+        if bgness is not None:
+            alpha = alpha * (1 - bgness)                 # background needs no cover
         frame[y0:y1, x0:x1] = np.clip(fill * alpha + roi * (1 - alpha), 0, 255).astype(np.uint8)
         return frame
 
