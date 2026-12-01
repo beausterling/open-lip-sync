@@ -26,7 +26,7 @@ def _timeline(args, fps: float) -> Timeline:
 
 
 def _style(args):
-    return parse_style(args.mouth_color, args.teeth_color, args.tongue_color, args.outline_color)
+    return parse_style(args.mouth_color, args.teeth_color, args.tongue_color)
 
 
 def _progress(i: int, n: int, t0: float) -> None:
@@ -144,7 +144,6 @@ def _common_look(p):
     p.add_argument("--mouth-color", help="hex, default near-black")
     p.add_argument("--teeth-color", help="hex, default white")
     p.add_argument("--tongue-color", help="hex")
-    p.add_argument("--outline-color", help="hex, default = mouth colour")
     p.add_argument("--sprites", help="folder of your own mouth PNGs named after the shapes (rest.png, ah.png...)")
 
 

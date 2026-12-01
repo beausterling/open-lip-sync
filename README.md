@@ -2,7 +2,7 @@
 
 Put a talking cartoon mouth on anything. Give it a video (or a single photo or drawing) and any voice file, such as an ElevenLabs line, and it draws a simple 2D mouth over the subject that mouths the words.
 
-The subject can be a person, a dog, a toaster or a doodle. The mouth is a black blob with white teeth, in the spirit of 2D TV cartoons. It runs offline on your own machine, and a 10-second clip renders in a few seconds.
+The subject can be a person, a dog, a toaster or a doodle. The mouth is a flat, hand-drawn-looking black blob with no outline, blocky white teeth and a small red tongue, in the spirit of 2D TV cartoons. It runs offline on your own machine, and a 10-second clip renders in a few seconds.
 
 ![demo](examples/demo-dog.gif)
 
@@ -46,7 +46,7 @@ Useful options:
 - `--keys keys.json`: a mouth that moves with the head. Pass keyframes `[{"t": 0, "x": 0.5, "y": 0.6}, {"t": 2.5, "x": 0.55, "y": 0.58, "width": 0.22, "angle": 8}]` and placement blends between them.
 - `--smooth 0` snaps between shapes for a pure cartoon look. `0.5` is softer. The default is `0.25`.
 - `--open 1.2` opens the mouth wider overall.
-- `--mouth-color --teeth-color --tongue-color --outline-color`: hex colours.
+- `--mouth-color --teeth-color --tongue-color`: hex colours.
 - `--sprites DIR`: use your own drawings (see below).
 - `--engine energy`: skip transcription (see "How it works").
 - `--save-timeline t.json` / `--timeline t.json`: analyse once, then re-render with different placement or colours instantly.
@@ -70,7 +70,7 @@ There are nine shapes, based on the classic animator's mouth chart:
 | `fv` | F, V (top teeth on the lip) |
 | `l` | L, TH (tongue up) |
 
-Each shape is a handful of numbers in [`src/openlipsync/mouth.py`](src/openlipsync/mouth.py): width, how far each lip moves, teeth, tongue, corner lift and curve. To add a shape or change the look, edit those numbers. In-between frames are blends of two shapes, and louder syllables open a little wider.
+Each shape is a handful of numbers in [`src/openlipsync/mouth.py`](src/openlipsync/mouth.py): width, how far each lip moves, tooth height, tongue, corner lift, tilt and curve. Edges get a slight fixed wobble so the mouth looks hand drawn without jittering between frames. To add a shape or change the look, edit those numbers. In-between frames are blends of two shapes, and louder syllables open a little wider.
 
 ### Your own drawings
 
