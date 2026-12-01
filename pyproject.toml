@@ -1,0 +1,18 @@
+[project]
+name = "openlipsync"
+version = "0.1.0"
+description = "Cartoon-mouth lip sync: put a talking 2D mouth on any video, image or drawing, driven by any audio."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "pillow>=10.1", "cmudict>=1.0"]
+
+[project.scripts]
+openlipsync = "openlipsync.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/openlipsync"]
