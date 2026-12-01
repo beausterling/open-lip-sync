@@ -38,7 +38,7 @@ NOSE_TIP, CHEEK_R, CHEEK_L = 1, 234, 454
 LIPS_OUTER = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185]
 CHIN = 152
 
-SIZE_PER_EYE_SPAN = 0.78   # sprite width per (3D) outer-eye-corner distance, at --mouth-scale 1
+SIZE_PER_EYE_SPAN = 0.95   # sprite width per (3D) outer-eye-corner distance, at --mouth-scale 1
 ANALYSIS_WIDTH = 720
 DROP = 0.035              # lip line sits this fraction of the sprite width below the real one
 DROP_PROFILE = 0.07       # extra drop when side on

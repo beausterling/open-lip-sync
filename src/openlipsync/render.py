@@ -198,14 +198,14 @@ class MouthCover:
         u, v = rel @ ax, rel @ pp
         lip_w = float(np.ptp(u)) + 1e-6
         lip_h = float(np.ptp(v)) + 1e-6
-        grow_u = np.full(len(hull), 1.12)          # past the corners
+        grow_u = np.full(len(hull), 1.1)          # just past the corners
         if side_on > 0:
-            grow_u[u * sgn > 0] = 1.12 + 0.45 * side_on   # side on, past the lips' front edge
+            grow_u[u * sgn > 0] = 1.1 + 0.45 * side_on   # side on, past the lips' front edge
         # the margin above and below scales with the mouth's width, not its height, so a
         # wide-open real mouth doesn't balloon the patch up to the nose
-        grow_v = min(1.25, max(1.05, 1 + 0.06 * lip_w / lip_h))
+        grow_v = min(1.12, max(1.02, 1 + 0.03 * lip_w / lip_h))
         out = c + np.outer(u * grow_u, ax) + np.outer(v * grow_v, pp)
-        feather = max(2.0, 0.07 * lip_w)
+        feather = max(1.5, 0.05 * lip_w)
         H, W = frame.shape[:2]
         x0, y0 = np.floor(out.min(0) - 5 * feather).astype(int)
         x1, y1 = np.ceil(out.max(0) + 5 * feather).astype(int)
@@ -219,9 +219,9 @@ class MouthCover:
         # round off the pointed lip corners so the patch is a soft pill, not a lip shape
         core = ((cv2.GaussianBlur(core, (0, 0), max(1.0, 0.1 * lip_w)) > 100) * 255).astype(np.uint8)
         # fully solid over the lips; a wide soft fade outside them
-        k = int(round(feather * 0.5)) * 2 + 1
+        k = int(round(feather * 0.3)) * 2 + 1
         solid = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
-        alpha = cv2.GaussianBlur(solid, (0, 0), feather).astype(np.float32) / 255.0
+        alpha = cv2.GaussianBlur(solid, (0, 0), feather * 0.8).astype(np.float32) / 255.0
         alpha = np.maximum(alpha, core.astype(np.float32) / 255.0)[..., None]
         hb = cv2.dilate(core, np.ones((3, 3), np.uint8), iterations=int(2.5 * feather) + 1) > 0
         crop = np.ascontiguousarray(frame[y0:y1, x0:x1])
@@ -264,8 +264,8 @@ class MouthCover:
         if d is not None:
             unknown = unknown | (d > 0)
         skin = cv2.inpaint(crop, unknown.astype(np.uint8) * 255, 7, cv2.INPAINT_TELEA).astype(np.float32)
-        soft = max(2.0, 0.5 * lip_h)
-        skin = cv2.GaussianBlur(cv2.GaussianBlur(skin, (0, 0), soft), (0, 0), soft)
+        soft = max(2.0, 0.3 * lip_h)
+        skin = cv2.GaussianBlur(skin, (0, 0), soft)
         fill = skin
         if d is not None:
             if bg is None:
