@@ -4,28 +4,36 @@ Put a talking cartoon mouth on anything. Give it a video (or a single photo or d
 
 The subject can be a person, a dog, a toaster or a doodle. The mouth is a flat black blob with no outline, rounded white teeth, blunt rounded corners and a red tongue: a cross between rough hand-drawn cartoon mouths and classic rubber-hose cartoon mouths. It runs offline on your own machine, and a 10-second clip renders in a few seconds.
 
-![demo](examples/demo-dog.gif)
+![head turns](examples/demo-head-turns.gif) ![dog](examples/demo-dog.gif)
 
-Full demos with sound: [`examples/demo-dog.mp4`](examples/demo-dog.mp4), [`examples/demo-drawing.mp4`](examples/demo-drawing.mp4)
+On video it tracks the face and sizes the mouth to it. As the head turns, the mouth switches to its three-quarter and side-profile drawings. Animals, objects and drawings get point tracking instead.
+
+Full demos with sound: [head turns](examples/demo-head-turns.mp4), [moving dog](examples/demo-dog-tracked.mp4), [still dog](examples/demo-dog.mp4), [drawing](examples/demo-drawing.mp4)
 
 ## Install
 
 ```bash
 brew install ffmpeg whisper-cpp        # whisper-cpp is optional, but it's what makes the mouth follow the words
 git clone https://github.com/beausterling/open-lip-sync && cd open-lip-sync
-uv venv && uv pip install -e .         # or: pip install -e .
+uv venv --python 3.12 && uv pip install -e ".[track]"   # or: pip install -e ".[track]"
 ```
 
-The first run downloads a small Whisper speech model (`base.en`, about 150 MB) into `~/.cache/openlipsync`.
+`[track]` adds face and point tracking (MediaPipe and OpenCV, which need Python 3.10 to 3.12). Without it, you place the mouth by hand.
+
+The first run downloads a small Whisper speech model (`base.en`, about 150 MB) and the face model (4 MB) into `~/.cache/openlipsync`.
 
 ## Quick start
 
 ```bash
-# 1. find where the mouth goes: writes a frame with a 0.1 grid over it
-openlipsync frame my-video.mp4 --at 1.0
+# a person on camera: the face is found and followed automatically
+openlipsync sync talking-head.mp4 new-voice.mp3 -o out.mp4
 
-# 2. sync: x/y is the centre of the lip line, as fractions of the frame
-openlipsync sync my-video.mp4 new-voice.mp3 --x 0.5 --y 0.62 --mouth-width 0.2 -o out.mp4
+# a dog, a toy, a drawing: say where its mouth is on the first frame, and it's followed from there
+openlipsync frame pet.mp4                      # writes a frame with a 0.1 grid, to read x/y off
+openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --mouth-width 0.13 -o out.mp4
+
+# fixed placement, nothing tracked (good for stills)
+openlipsync sync drawing.png voice.mp3 --x 0.5 --y 0.66 --mouth-width 0.3 -o out.mp4
 ```
 
 The output is the original video with the new audio and the mouth on top. It runs as long as the audio does. If the video is shorter, it loops (`--no-loop` holds the last frame instead). A still image works the same way as a video.
@@ -37,13 +45,22 @@ The output is the original video with the new audio and the mouth on top. It run
 | `sync VIDEO AUDIO` | Overlays the mouth on a video or image, driven by the audio |
 | `mouth AUDIO` | Renders only the mouth, on a transparent `.mov` (ProRes 4444) or `.webm`, or on a solid colour (`--background 00ff00`), so you can drop it into any editor |
 | `timeline AUDIO` | Analyses the audio into a JSON of words and mouth cues |
-| `library` | Draws every mouth shape on one sheet. `--export DIR` writes one PNG per shape instead |
+| `library` | Draws every mouth shape in every view on one sheet. `--export DIR` writes one PNG per shape and view instead |
 | `frame VIDEO` | Grabs a frame with a placement grid, so you can read off `--x` and `--y` |
 
-Useful options:
+Placement and tracking:
 
-- `--x --y --mouth-width --angle`: placement. Values up to 1 are fractions of the frame; bigger values are pixels.
-- `--keys keys.json`: a mouth that moves with the head. Pass keyframes `[{"t": 0, "x": 0.5, "y": 0.6}, {"t": 2.5, "x": 0.55, "y": 0.58, "width": 0.22, "angle": 8}]` and placement blends between them.
+- `--track auto|face|point|none`: `auto` (the default) follows a face, unless you give `--x/--y`.
+- `--mouth-scale 1.2`: with face tracking, makes the mouth bigger or smaller relative to the face.
+- `--profile-at 70`: how far the measured head turn must go (in degrees) to count as a full side profile. Lower it if profiles show the 3/4 mouth.
+- `--no-cover`: face tracking paints over the real lips with the surrounding skin so only the cartoon mouth shows; this turns that off.
+- `--save-track t.json` / `--track-file t.json`: track once, then re-render instantly.
+- `--debug`: draws the tracked point, turn, tilt and size on the video. Red means the face was lost there and the position is filled in.
+- `--x --y --mouth-width --angle --turn`: manual placement. Values up to 1 are fractions of the frame; bigger values are pixels. `--turn 45` draws a 3/4 mouth and `--turn 90` a profile (negative values face left).
+- `--keys keys.json`: hand-made keyframes `[{"t": 0, "x": 0.5, "y": 0.6}, {"t": 2.5, "x": 0.55, "y": 0.58, "width": 0.22, "angle": 8, "turn": 45}]`, blended between.
+
+Mouth:
+
 - `--smooth 0` snaps between shapes for a pure cartoon look. `0.5` is softer. The default is `0.25`.
 - `--open 1.2` opens the mouth wider overall.
 - `--mouth-color --teeth-color --tongue-color`: hex colours.
@@ -56,7 +73,7 @@ Useful options:
 
 ![mouth shapes](examples/mouth-library.png)
 
-There are nine shapes, based on the classic animator's mouth chart:
+There are nine shapes, based on the classic animator's mouth chart, each drawn in five views: front, three-quarter left and right, and side profile left and right. "Right" means the face is turned toward the right side of the frame.
 
 | Shape | Sounds |
 |---|---|
@@ -72,15 +89,17 @@ There are nine shapes, based on the classic animator's mouth chart:
 
 Each shape is a handful of numbers in [`src/openlipsync/mouth.py`](src/openlipsync/mouth.py): width, how far each lip moves, tooth height, tongue, corner lift, tilt and curve. Edges get a slight fixed wobble so the mouth looks hand drawn without jittering between frames. To add a shape or change the look, edit those numbers. In-between frames are blends of two shapes, and louder syllables open a little wider.
 
+The views aren't separate drawings. The mouth is wrapped around an imaginary head: as it turns, the far side squashes and then disappears behind the cheek, and the near side stays full size. Any angle in between renders too, so a head turning on camera turns the mouth smoothly. The squash is cheated a little, so a profile mouth stays readable rather than going paper thin.
+
 ### Your own drawings
 
 ```bash
-openlipsync library --export my-mouth --size 400   # 9 PNGs to start from
+openlipsync library --export my-mouth --size 400   # 45 PNGs to start from: 9 shapes x 5 views
 # redraw them in any app, keeping the file names and the lip line at the same height
 openlipsync sync clip.mp4 voice.wav --sprites my-mouth
 ```
 
-Missing shapes fall back to a similar one, so a pack of just `rest`, `ee` and `ah` still works.
+Files are named `ah.png` (front), `ah_34_right.png`, `ah_34_left.png`, `ah_profile_right.png` and `ah_profile_left.png`. Anything missing falls back: a missing left or right view is mirrored from the other side, a missing view uses the front drawing, and a missing shape uses a similar one. So a pack of just `rest.png`, `ee.png` and `ah.png` still works.
 
 ## How it works
 
@@ -88,7 +107,8 @@ Missing shapes fall back to a similar one, so a pack of just `rest`, `ee` and `a
 2. **Sounds.** Each word becomes phonemes (the CMU pronouncing dictionary, plus spelling rules for names and slang). The phonemes are spread across the word's time, with vowels held longer than consonants.
 3. **Shapes.** Each phoneme maps to one of the nine shapes. For each video frame, the shape that covers most of the frame wins. M, B, P and F, V get priority because they're short but your eye looks for them. Shapes appear 40 ms before their sound, the way animators lead.
 4. **Loudness check.** Where whisper says a word is still going but the audio is silent, the mouth closes. Where there's sound but no word (a laugh, a grunt), loudness drives the mouth.
-5. **Draw.** The mouth is drawn in code at 4x size and scaled down for clean edges, then laid over each frame and muxed with the new audio by ffmpeg.
+5. **Place.** Face tracking (MediaPipe's face landmarks, run on a 720-pixel copy of each frame) gives the lip line, the head's tilt and how far it's turned. The mouth's size comes from the 3D distance between the outer eye corners, which stays the same as the head turns. Frames where the face is lost are filled in from the frames on either side, and everything is smoothed to remove jitter. Point tracking follows the texture around your starting point with optical flow, so it keeps up with moves, zooms and rotation.
+6. **Draw.** The mouth is drawn in code at 4x size and scaled down for clean edges, turned to match the head, laid over each frame and muxed with the new audio by ffmpeg.
 
 `--engine energy` skips steps 1 to 3 and uses only loudness and hiss. It's less accurate but works for any language, singing, animal sounds or gibberish. It also runs if whisper isn't installed.
 
@@ -107,10 +127,10 @@ Use it to drive mouths in other tools (HyperFrames, Remotion, After Effects, Ble
 
 ## Roadmap
 
-- Automatic face and mouth tracking for moving people
-- Auto-placement on animals and objects with a segmentation model
+- Animal face detection, so pets don't need a starting point
+- Better profile tracking (MediaPipe loses faces past about 75 degrees, and those frames are filled in)
+- Several faces in one shot, each with its own voice
 - More mouth styles (lips, beak, monster) and emotion variants (smile, frown, shout)
-- Covering the original mouth with matched skin before the overlay goes on
 - A small web app: drop a video and an audio file, click the mouth, download
 
 ## License

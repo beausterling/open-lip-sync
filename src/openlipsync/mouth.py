@@ -150,8 +150,9 @@ def parse_style(mouth=None, teeth=None, tongue=None) -> MouthStyle:
     )
 
 
-def _teeth(draw, cx, half, top, bottom, size, height, count, from_top, color):
-    """A row of separate teeth hugging the top (or bottom) lip, with rounded tips."""
+def _teeth(cx, half, top, bottom, size, height, count, from_top) -> list[list[tuple]]:
+    """Polygons for a row of separate teeth hugging the top (or bottom) lip, with rounded tips."""
+    polys = []
     margin = MARGIN * size
     gap = TOOTH_GAP * size
     span = 2 * half * TEETH_SPAN
@@ -188,34 +189,80 @@ def _teeth(draw, cx, half, top, bottom, size, height, count, from_top, color):
         for i in range(9):
             ang = math.pi / 2 + math.pi / 2 * i / 8
             pts.append((x0 + r + r * math.cos(ang), tip - sign * r + sign * r * math.sin(ang)))
-        draw.polygon(pts, fill=color + (255,))
+        polys.append(pts)
+    return polys
 
 
-@lru_cache(maxsize=4096)
-def _render_cached(key: tuple, width_px: int, style: MouthStyle) -> Image.Image:
+# How far round the face the mouth wraps, centre to corner (radians). Used to
+# draw the mouth on a turned head: the far side squashes, then disappears.
+WRAP = 0.7
+
+
+def _projector(turn: float, cx: float, half: float):
+    """Map a front-view x to its x when the head is turned `turn` radians
+    (+ = facing the right side of the frame). Also returns the visible u range."""
+    if abs(turn) < 1e-3:
+        return (lambda x: x), (-1.0, 1.0)
+    s0 = math.sin(WRAP)
+    # cartoon cheat: a truly turned mouth gets very thin; keep it readable
+    cheat = min(2.5, 1 / (0.4 + 0.6 * math.cos(turn)))
+    lim = math.pi / 2
+
+    def f(x):
+        u = (x - cx) / half
+        phi = max(-lim, min(lim, u * WRAP + turn))
+        return cx + half * (math.sin(phi) - math.sin(turn)) / s0 * cheat
+
+    return f, (max(-1.0, (-lim - turn) / WRAP), min(1.0, (lim - turn) / WRAP))
+
+
+def _map(points, f):
+    return [(f(x), y) for x, y in points]
+
+
+@lru_cache(maxsize=8192)
+def _render_cached(key: tuple, width_px: int, style: MouthStyle, turn: float) -> Image.Image:
     pose = MouthPose(*key)
     size = width_px * SUPERSAMPLE
     cx, half, top, bottom = _edges(pose, size)
+    f, (u0, u1) = _projector(turn, cx, half)
     n = 72
-    us = [-1 + 2 * i / n for i in range(n + 1)]
-    up = [(cx + u * half, top(u)) for u in us]
-    lo = [(cx + u * half, bottom(u)) for u in us]
+    us = [u0 + (u1 - u0) * i / n for i in range(n + 1)]
+    up = [(f(cx + u * half), top(u)) for u in us]
+    lo = [(f(cx + u * half), bottom(u)) for u in us]
     blob = up + lo[::-1]
 
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.polygon(blob, fill=style.mouth + (255,))
-    # round caps on the two corners, exactly as thick as the blob is there
-    for (xt, yt), (xb, yb), inward in ((up[0], lo[0], 1), (up[-1], lo[-1], -1)):
+    fill = style.mouth + (255,)
+    draw.polygon(blob, fill=fill)
+    # round caps on the corners that are in view, exactly as thick as the blob is there
+    caps = []
+    if u0 <= -0.999:
+        caps.append((up[0], lo[0], 1))
+    if u1 >= 0.999:
+        caps.append((up[-1], lo[-1], -1))
+    for (xt, yt), (xb, yb), inward in caps:
         r = (yb - yt) / 2
         if r > 0.5:  # the cap sits inside the mouth's end, so it rounds it without sticking out
-            x0, x1 = sorted((xt, xt + inward * 2 * r))
-            draw.ellipse((x0, yt, x1, yb), fill=style.mouth + (255,))
+            r_x = r * (abs(f(cx + inward * 0.05 * half - inward * half) - xt) / (0.05 * half) if turn else 1)
+            x0, x1 = sorted((xt, xt + inward * 2 * max(0.5, min(r, r_x))))
+            draw.ellipse((x0, yt, x1, yb), fill=fill)
+
+    blob_mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(blob_mask).polygon(blob, fill=255)
+
+    def clipped(polys, color):
+        m = Image.new("L", (size, size), 0)
+        md = ImageDraw.Draw(m)
+        for poly in polys:
+            md.polygon(_map(poly, f), fill=255)
+        m = Image.fromarray(_and(m, blob_mask))
+        img.paste(Image.new("RGBA", (size, size), color + (255,)), (0, 0), m)
+        return m
 
     opening = (pose.upper + pose.lower) * size
-    if pose.tongue > 0 and opening > size * 0.05:
-        blob_mask = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(blob_mask).polygon(blob, fill=255)
+    if pose.tongue > 0 and opening > size * 0.05 and abs(turn) < 1.15:  # no tongue sliver in profile
         tx = cx + pose.tongue_x * half * 0.6
         tw = half * 0.42
         bottom_y = bottom((tx - cx) / half) - MARGIN * size
@@ -225,26 +272,27 @@ def _render_cached(key: tuple, width_px: int, style: MouthStyle) -> Image.Image:
         else:
             th = opening * pose.tongue
             box = (tx - tw, bottom_y - th, tx + tw, bottom_y + th * 0.6)
-        m = Image.new("L", (size, size), 0)
-        ImageDraw.Draw(m).ellipse(box, fill=255)
-        m = Image.fromarray(_and(m, blob_mask))
-        img.paste(Image.new("RGBA", (size, size), style.tongue + (255,)), (0, 0), m)
+        ex, ey = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        rx, ry = (box[2] - box[0]) / 2, (box[3] - box[1]) / 2
+        ellipse = [(ex + rx * math.cos(a), ey + ry * math.sin(a))
+                   for a in (2 * math.pi * i / 48 for i in range(48))]
+        m = clipped([ellipse], style.tongue)
         # a short groove down the middle of the tongue
         bbox = m.getbbox()
-        if bbox and bbox[3] - bbox[1] > size * 0.04:
-            gx = (box[0] + box[2]) / 2
+        gx = f(ex)
+        if bbox and bbox[3] - bbox[1] > size * 0.04 and bbox[0] < gx < bbox[2]:
             gy0 = bbox[1] + (bbox[3] - bbox[1]) * 0.22
             gy1 = bbox[1] + (bbox[3] - bbox[1]) * 0.62
-            gw = max(2, int(size * 0.012))
-            draw.line([(gx, gy0), (gx, gy1)], fill=style.mouth + (255,), width=gw)
+            gw = max(2, int(size * 0.012 * (0.5 + 0.5 * math.cos(turn))))
+            draw.line([(gx, gy0), (gx, gy1)], fill=fill, width=gw)
             for yy in (gy0, gy1):
-                draw.ellipse((gx - gw / 2, yy - gw / 2, gx + gw / 2, yy + gw / 2), fill=style.mouth + (255,))
+                draw.ellipse((gx - gw / 2, yy - gw / 2, gx + gw / 2, yy + gw / 2), fill=fill)
 
     open_enough = pose.upper + pose.lower > 0.08  # no white specks on a nearly shut mouth
     if open_enough and pose.top_teeth > 0.005:
-        _teeth(draw, cx, half, top, bottom, size, pose.top_teeth, TOP_TEETH, True, style.teeth)
+        clipped(_teeth(cx, half, top, bottom, size, pose.top_teeth, TOP_TEETH, True), style.teeth)
     if open_enough and pose.bottom_teeth > 0.005:
-        _teeth(draw, cx, half, top, bottom, size, pose.bottom_teeth, BOTTOM_TEETH, False, style.teeth)
+        clipped(_teeth(cx, half, top, bottom, size, pose.bottom_teeth, BOTTOM_TEETH, False), style.teeth)
 
     return img.resize((width_px, width_px), Image.LANCZOS)
 
@@ -254,23 +302,34 @@ def _and(a: Image.Image, b: Image.Image):
     return np.minimum(np.asarray(a), np.asarray(b))
 
 
-def render(pose: MouthPose, width_px: int, style: MouthStyle = MouthStyle()) -> Image.Image:
-    """Return an RGBA sprite, width_px square. The lip line sits at CENTER_Y."""
-    return _render_cached(pose.key(), int(width_px), style)
+def render(pose: MouthPose, width_px: int, style: MouthStyle = MouthStyle(), turn: float = 0.0) -> Image.Image:
+    """Return an RGBA sprite, width_px square. The lip line's centre sits at
+    (width/2, CENTER_Y * width). `turn` is the head turn in degrees: + faces the
+    right side of the frame, 45 = three-quarter view, 90 = profile."""
+    t = max(-90.0, min(90.0, round(turn / 2) * 2))  # 2 degree steps keep the cache useful
+    return _render_cached(pose.key(), int(width_px), style, math.radians(t))
 
 
-def contact_sheet(width_px: int = 220, style: MouthStyle = MouthStyle(), bg=(255, 255, 255)) -> Image.Image:
-    """All shapes in one labelled image, for docs and QC."""
-    cols = 3
-    rows = (len(SHAPE_ORDER) + cols - 1) // cols
-    pad = 24
-    label_h = 34
-    sheet = Image.new("RGB", (cols * (width_px + pad) + pad, rows * (width_px + label_h + pad) + pad), bg)
+VIEWS = {"front": 0, "34_right": 45, "34_left": -45, "profile_right": 90, "profile_left": -90}
+
+
+def contact_sheet(width_px: int = 220, style: MouthStyle = MouthStyle(), bg=(255, 255, 255),
+                  views: bool = True) -> Image.Image:
+    """Every shape (columns) in every view (rows), labelled, for docs and QC."""
+    rows = list(VIEWS.items()) if views else [("front", 0)]
+    cols = len(SHAPE_ORDER)
+    pad, label_w, head_h = 12, 150 if views else 0, 40
+    sheet = Image.new("RGB", (label_w + cols * (width_px + pad) + pad,
+                              int(head_h + len(rows) * (width_px * 0.75 + pad) + pad)), bg)
     draw = ImageDraw.Draw(sheet)
-    for i, name in enumerate(SHAPE_ORDER):
-        x = pad + (i % cols) * (width_px + pad)
-        y = pad + (i // cols) * (width_px + label_h + pad)
-        sprite = render(SHAPES[name], width_px, style)
-        sheet.paste(sprite, (x, y), sprite)
-        draw.text((x + 8, y + width_px + 4), name, fill=(40, 30, 30), font_size=24)
+    for c, name in enumerate(SHAPE_ORDER):
+        draw.text((label_w + pad + c * (width_px + pad) + 8, 8), name, fill=(40, 30, 30), font_size=24)
+    for r, (view, turn) in enumerate(rows):
+        y = head_h + r * (width_px * 0.75 + pad)
+        if views:
+            draw.text((10, y + width_px * 0.3), view.replace("_", " "), fill=(40, 30, 30), font_size=22)
+        for c, name in enumerate(SHAPE_ORDER):
+            x = label_w + pad + c * (width_px + pad)
+            sprite = render(SHAPES[name], width_px, style, turn)
+            sheet.paste(sprite, (x, int(y - width_px * 0.12)), sprite)
     return sheet

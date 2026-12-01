@@ -18,7 +18,8 @@ class Place:
     x: float      # centre of the lip line, px
     y: float
     width: float  # mouth sprite width, px
-    angle: float = 0.0
+    angle: float = 0.0   # tilt, degrees clockwise
+    turn: float = 0.0    # head turn, degrees: + faces frame right, 45 = 3/4, 90 = profile
 
 
 def _px(v: float, dim: int) -> float:
@@ -27,11 +28,11 @@ def _px(v: float, dim: int) -> float:
 
 
 class Placement:
-    """Fixed placement, or keyframes [{t, x, y, width, angle}] blended linearly."""
+    """Fixed placement, or keyframes [{t, x, y, width, angle, turn}] blended linearly."""
 
-    def __init__(self, frame_w: int, frame_h: int, x=0.5, y=0.62, width=0.2, angle=0.0, keys=None):
+    def __init__(self, frame_w: int, frame_h: int, x=0.5, y=0.62, width=0.2, angle=0.0, keys=None, turn=0.0):
         self.w, self.h = frame_w, frame_h
-        self.fixed = Place(_px(x, frame_w), _px(y, frame_h), _px(width, frame_w), angle)
+        self.fixed = Place(_px(x, frame_w), _px(y, frame_h), _px(width, frame_w), angle, turn)
         self.keys = None
         if keys:
             data = json.loads(Path(keys).read_text()) if isinstance(keys, (str, Path)) else keys
@@ -44,6 +45,7 @@ class Placement:
             _px(k["y"], self.h) if "y" in k else f.y,
             _px(k["width"], self.w) if "width" in k else f.width,
             k.get("angle", f.angle),
+            k.get("turn", f.turn),
         )
 
     def at(self, t: float) -> Place:
@@ -59,7 +61,7 @@ class Placement:
                 u = (t - a["t"]) / max(1e-6, b["t"] - a["t"])
                 pa, pb = self._key_place(a), self._key_place(b)
                 return Place(*(getattr(pa, n) + (getattr(pb, n) - getattr(pa, n)) * u
-                               for n in ("x", "y", "width", "angle")))
+                               for n in ("x", "y", "width", "angle", "turn")))
         return self.fixed
 
 
@@ -82,7 +84,7 @@ def poses(timeline: Timeline, smooth: float = 0.25, open_scale: float = 1.0):
 def sprite_for(pose: MouthPose, place: Place, style: MouthStyle) -> tuple[Image.Image, float, float]:
     """Sprite plus the pixel offset of its lip-line centre inside the image."""
     w = max(8, int(round(place.width)))
-    img = render(pose, w, style)
+    img = render(pose, w, style, place.turn)
     ax, ay = w / 2, w * CENTER_Y
     if abs(place.angle) > 0.01:
         pad = w // 2
@@ -93,10 +95,25 @@ def sprite_for(pose: MouthPose, place: Place, style: MouthStyle) -> tuple[Image.
     return img, ax, ay
 
 
+def view_name(turn: float) -> tuple[str, str]:
+    """front / 34 / profile, and which way it faces."""
+    a = abs(turn)
+    view = "front" if a < 22.5 else ("34" if a < 67.5 else "profile")
+    return view, ("right" if turn > 0 else "left")
+
+
 class SpritePack:
-    """A folder of your own mouth drawings: rest.png, mbp.png, ee.png, eh.png, ah.png,
-    oh.png, oo.png, fv.png, l.png (transparent PNGs, all the same size, lip line at
-    the same height). Missing shapes fall back to a similar one."""
+    """A folder of your own mouth drawings, one transparent PNG per shape and view:
+
+        ah.png                front
+        ah_34_right.png       three-quarter, face turned toward frame right
+        ah_34_left.png
+        ah_profile_right.png  side profile facing frame right
+        ah_profile_left.png
+
+    All the same size with the lip line at the same height. A missing left/right
+    view is mirrored from the other side, a missing view falls back to the front
+    drawing, and a missing shape falls back to a similar one."""
 
     FALLBACK = {"mbp": "rest", "fv": "ee", "l": "eh", "oo": "oh", "oh": "ah", "ah": "eh", "eh": "ee", "ee": "rest"}
 
@@ -108,12 +125,25 @@ class SpritePack:
             raise SystemExit(f"sprite pack {folder} needs at least rest.png")
         self._cache: dict = {}
 
-    def get(self, shape: str, place: Place) -> tuple[Image.Image, float, float]:
+    def _pick(self, shape: str, turn: float) -> tuple[str, bool]:
         while shape not in self.images:
             shape = self.FALLBACK.get(shape, "rest")
-        key = (shape, int(place.width), round(place.angle, 1))
+        view, side = view_name(turn)
+        if view != "front":
+            other = "left" if side == "right" else "right"
+            for name, mirror in ((f"{shape}_{view}_{side}", False), (f"{shape}_{view}_{other}", True),
+                                 (f"{shape}_{view}", side == "left")):
+                if name in self.images:
+                    return name, mirror
+        return shape, False
+
+    def get(self, shape: str, place: Place) -> tuple[Image.Image, float, float]:
+        name, mirror = self._pick(shape, place.turn)
+        key = (name, mirror, int(place.width), round(place.angle, 1))
         if key not in self._cache:
-            src = self.images[shape]
+            src = self.images[name]
+            if mirror:
+                src = src.transpose(Image.FLIP_LEFT_RIGHT)
             w = max(8, int(round(place.width)))
             h = max(1, int(round(src.height * w / src.width)))
             img = src.resize((w, h), Image.LANCZOS)
@@ -126,6 +156,43 @@ class SpritePack:
                 img = big.rotate(-place.angle, resample=Image.BICUBIC, center=(ax, ay))
             self._cache[key] = (img, ax, ay)
         return self._cache[key]
+
+
+def cover_mouth(frame: np.ndarray, lips: list, grow: float = 0.18) -> np.ndarray:
+    """Paint over the real lips (inpainting from the surrounding skin) so only the
+    cartoon mouth shows."""
+    import cv2
+    pts = np.array(lips, np.float32)
+    c = pts.mean(0)
+    pts = c + (pts - c) * (1 + grow)
+    span = float(np.ptp(pts[:, 0]))
+    pad = int(span * 0.35) + 4
+    H, W = frame.shape[:2]
+    x0, y0 = (np.floor(pts.min(0)).astype(int) - pad).clip(0)
+    x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
+    x1, y1 = min(W, x1), min(H, y1)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return frame
+    roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
+    mask = np.zeros(roi.shape[:2], np.uint8)
+    cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, int(span * 0.04)))
+    filled = cv2.inpaint(roi, mask, max(3, int(span * 0.12)), cv2.INPAINT_TELEA)
+    soft = cv2.GaussianBlur(mask, (0, 0), max(1.0, span * 0.03)).astype(np.float32)[..., None] / 255.0
+    frame[y0:y1, x0:x1] = (filled * soft + roi * (1 - soft)).astype(np.uint8)
+    return frame
+
+
+def debug_mark(frame: np.ndarray, place: Place, lost: bool = False) -> np.ndarray:
+    img = Image.fromarray(frame)
+    d = ImageDraw.Draw(img)
+    col = (255, 60, 60) if lost else (60, 255, 120)
+    r = max(4, place.width * 0.04)
+    d.ellipse((place.x - r, place.y - r, place.x + r, place.y + r), outline=col, width=2)
+    d.text((place.x + place.width * 0.5, place.y - place.width * 0.3),
+           f"turn {place.turn:+.0f}  tilt {place.angle:+.0f}  w {place.width:.0f}" + ("  LOST" if lost else ""),
+           fill=col, font_size=max(14, int(place.width * 0.12)))
+    return np.asarray(img).copy()
 
 
 def composite(frame: np.ndarray, sprite: Image.Image, cx: float, cy: float, ax: float, ay: float) -> np.ndarray:

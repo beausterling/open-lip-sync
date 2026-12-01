@@ -11,7 +11,8 @@ import numpy as np
 
 from . import __version__, media
 from .mouth import contact_sheet, parse_style
-from .render import Placement, SpritePack, composite, composite_rgba, grid_frame, poses, sprite_for
+from .render import (Place, Placement, SpritePack, composite, composite_rgba, cover_mouth, debug_mark,
+                     grid_frame, poses, sprite_for)
 from .timing import Timeline, build
 
 
@@ -35,6 +36,46 @@ def _progress(i: int, n: int, t0: float) -> None:
         print(f"\r  frame {i}/{n}  ({rate:.0f} fps)", end="", file=sys.stderr, flush=True)
 
 
+def _track(args, src, W, H, fps, n):
+    """Returns (list of Place per frame or None, raw track or None)."""
+    from . import track as trk
+    mode = args.track
+    if mode == "auto":
+        mode = "none" if (args.x is not None or args.y is not None or args.keys) else "face"
+    if args.track_file:
+        raw = trk.load(args.track_file)
+    elif mode == "none":
+        return None, None
+    else:
+        t0 = time.time()
+        label = "face" if mode == "face" else "point"
+        prog = lambda i, k: (i % 30 == 0 or i == k) and print(  # noqa: E731
+            f"\r  tracking {label} {i}/{k} ({i / max(1e-6, time.time() - t0):.0f} fps)",
+            end="", file=sys.stderr, flush=True)
+        if mode == "face":
+            raw = trk.track_face(src, W, H, fps, n, loop=not args.no_loop, progress=prog)
+        else:
+            x = (args.x if args.x is not None else 0.5)
+            y = (args.y if args.y is not None else 0.62)
+            x, y = (x * W if x <= 1 else x), (y * H if y <= 1 else y)
+            w = args.mouth_width if args.mouth_width is not None else 0.2
+            w = w * W if w <= 1 else w
+            raw = trk.track_point(src, W, H, fps, n, x, y, w, loop=not args.no_loop, progress=prog)
+        print("", file=sys.stderr)
+        if args.save_track:
+            trk.save(raw, args.save_track)
+    if raw["mode"] == "face" and raw["found"] < 0.15 * max(1, len(raw["frames"]) or n):
+        if args.track == "face":
+            raise SystemExit(f"face tracking found a face in only {raw['found']} frames")
+        print(f"openlipsync: no face found ({raw['found']} frames); placing the mouth by --x/--y instead. "
+              "For animals and objects try --track point --x .. --y ..", file=sys.stderr)
+        return None, None
+    places = [Place(**p) for p in trk.placements(raw, args.mouth_scale, args.profile_at)]
+    while len(places) < n:
+        places.append(places[-1])
+    return places, raw
+
+
 def cmd_sync(args) -> None:
     src = args.video
     info = media.probe(src)
@@ -44,9 +85,13 @@ def cmd_sync(args) -> None:
     W, H = info["width"], info["height"]
     tl = _timeline(args, fps)
     n = len(tl.shapes)
-    place = Placement(W, H, args.x, args.y, args.mouth_width, args.angle, args.keys)
+    tracked, raw = _track(args, src, W, H, fps, n)
+    place = Placement(W, H, args.x if args.x is not None else 0.5, args.y if args.y is not None else 0.62,
+                      args.mouth_width if args.mouth_width is not None else 0.2, args.angle, args.keys, args.turn)
     style = _style(args)
-    print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}", file=sys.stderr)
+    cover = bool(raw and raw["mode"] == "face" and not args.no_cover)
+    print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}, "
+          f"placement={'tracked ' + raw['mode'] if raw else 'fixed'}", file=sys.stderr)
     writer = media.Writer(args.output, W, H, fps, args.audio)
     t0 = time.time()
     frames = media.read_frames(src, W, H, fps, n / fps, loop=not args.no_loop)
@@ -57,9 +102,15 @@ def cmd_sync(args) -> None:
         if frame is None:  # source ended (--no-loop): hold the last frame
             frame = last.copy() if last is not None else np.zeros((H, W, 3), np.uint8)
         last = frame
-        p = place.at(i / fps)
+        p = tracked[i] if tracked else place.at(i / fps)
+        if cover and i < len(raw["lips"]) and raw["lips"][i]:
+            frame = cover_mouth(frame, raw["lips"][i])
         sprite, ax, ay = pack.get(tl.shapes[i], p) if pack else sprite_for(pose, p, style)
-        writer.write(composite(frame, sprite, p.x, p.y, ax, ay))
+        out = composite(frame, sprite, p.x, p.y, ax, ay)
+        if args.debug:
+            lost = bool(raw and i < len(raw["frames"]) and raw["frames"][i].get("lost"))
+            out = debug_mark(out, p, lost)
+        writer.write(out)
         _progress(i + 1, n, t0)
     writer.close()
     print(f"\nopenlipsync: wrote {args.output}", file=sys.stderr)
@@ -106,12 +157,16 @@ def cmd_library(args) -> None:
     if args.export:
         out = Path(args.export)
         out.mkdir(parents=True, exist_ok=True)
-        from .mouth import SHAPES, SHAPE_ORDER, render
+        from .mouth import SHAPES, SHAPE_ORDER, VIEWS, render
+        count = 0
         for name in SHAPE_ORDER:
-            render(SHAPES[name], args.size, _style(args)).save(out / f"{name}.png")
-        print(f"openlipsync: wrote {len(SHAPE_ORDER)} PNGs to {out}/ (edit them and pass --sprites {out})", file=sys.stderr)
+            for view, turn in VIEWS.items():
+                suffix = "" if view == "front" else f"_{view}"
+                render(SHAPES[name], args.size, _style(args), turn).save(out / f"{name}{suffix}.png")
+                count += 1
+        print(f"openlipsync: wrote {count} PNGs to {out}/ (edit them and pass --sprites {out})", file=sys.stderr)
         return
-    contact_sheet(args.size, _style(args)).save(args.output)
+    contact_sheet(args.size, _style(args), views=not args.front_only).save(args.output)
     print(f"openlipsync: wrote {args.output}", file=sys.stderr)
 
 
@@ -156,11 +211,23 @@ def main(argv=None) -> None:
     p.add_argument("video", help="video or still image")
     p.add_argument("audio", help="the new voice (wav, mp3, m4a...)")
     p.add_argument("-o", "--output", default="lipsync.mp4")
-    p.add_argument("--x", type=float, default=0.5, help="mouth centre x (0-1 = fraction of width, >1 = pixels)")
-    p.add_argument("--y", type=float, default=0.62, help="mouth centre y (0-1 = fraction of height, >1 = pixels)")
-    p.add_argument("--mouth-width", type=float, default=0.2, help="mouth size (fraction of frame width, or pixels)")
+    p.add_argument("--track", choices=["auto", "face", "point", "none"], default="auto",
+                   help="auto = follow a face unless you give --x/--y; point = follow the spot at --x/--y "
+                        "(animals, objects, drawings); none = fixed placement")
+    p.add_argument("--mouth-scale", type=float, default=1.0, help="with face tracking: mouth size vs the face")
+    p.add_argument("--profile-at", type=float, default=70.0,
+                   help="with face tracking: measured head turn (deg) that counts as a full profile")
+    p.add_argument("--no-cover", action="store_true", help="with face tracking: don't paint over the real lips")
+    p.add_argument("--save-track", help="write the tracking data to this JSON")
+    p.add_argument("--track-file", help="reuse tracking data from --save-track instead of tracking again")
+    p.add_argument("--debug", action="store_true", help="draw the tracked point, turn and size on the video")
+    p.add_argument("--x", type=float, help="mouth centre x (0-1 = fraction of width, >1 = pixels)")
+    p.add_argument("--y", type=float, help="mouth centre y (0-1 = fraction of height, >1 = pixels)")
+    p.add_argument("--mouth-width", type=float, help="mouth size (fraction of frame width, or pixels); default 0.2")
     p.add_argument("--angle", type=float, default=0.0, help="tilt in degrees")
-    p.add_argument("--keys", help="JSON keyframes [{t, x, y, width, angle}] for a moving mouth")
+    p.add_argument("--turn", type=float, default=0.0,
+                   help="fixed head turn in degrees (+ = facing frame right): 45 = 3/4 view, 90 = profile")
+    p.add_argument("--keys", help="JSON keyframes [{t, x, y, width, angle, turn}] for a moving mouth")
     p.add_argument("--no-loop", action="store_true", help="hold the last frame instead of looping a short video")
     _common_audio(p)
     _common_look(p)
@@ -185,7 +252,8 @@ def main(argv=None) -> None:
     p = sub.add_parser("library", help="draw every mouth shape on one sheet")
     p.add_argument("-o", "--output", default="mouth-library.png")
     p.add_argument("--size", type=int, default=220)
-    p.add_argument("--export", help="instead of a sheet, write one PNG per shape into this folder (a sprite pack to edit)")
+    p.add_argument("--export", help="instead of a sheet, write one PNG per shape and view into this folder (a sprite pack to edit)")
+    p.add_argument("--front-only", action="store_true", help="sheet with only the front view")
     _common_look(p)
     p.set_defaults(func=cmd_library)
 

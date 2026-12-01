@@ -7,6 +7,9 @@ license = "MIT"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24", "pillow>=10.1", "cmudict>=1.0"]
 
+[project.optional-dependencies]
+track = ["mediapipe>=0.10.14", "opencv-python-headless>=4.8"]
+
 [project.scripts]
 openlipsync = "openlipsync.cli:main"
 
