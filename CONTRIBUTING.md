@@ -4,7 +4,7 @@ Thanks for helping. Anything that makes lip sync better, faster or easier is wel
 
 ## Credit
 
-Anyone who contributes valuable code that gets merged earns a permanent mention on the official open-lip-sync website once it's live, if they want one. Say in your pull request how you'd like to be credited (name, handle and link), or that you'd rather not be listed.
+Anyone who contributes valuable code that gets merged earns a permanent mention on the official website, [openlipsync.com](https://openlipsync.com), if they want one. Say in your pull request how you'd like to be credited (name, handle and link), or that you'd rather not be listed.
 
 ## Getting set up
 

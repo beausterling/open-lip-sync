@@ -1,5 +1,7 @@
 # open-lip-sync
 
+**Website: [openlipsync.com](https://openlipsync.com)**
+
 Put a talking cartoon mouth on anything. Give it a video (or a single photo or drawing) and any voice file, such as an ElevenLabs line, and it draws a simple 2D mouth over the subject that mouths the words.
 
 The subject can be a person, a dog, a toaster or a doodle. The mouth is a flat black blob with no outline, rounded white teeth, blunt rounded corners and a red tongue: a cross between rough hand-drawn cartoon mouths and classic rubber-hose cartoon mouths. It runs offline on your own machine, and a 10-second clip renders in a few seconds.
@@ -196,7 +198,7 @@ open-lip-sync starts with flat cartoon mouths because they're simple, fast and r
 
 Pull requests are welcome: new mouth styles, better tracking, speed-ups, 3D and live-action experiments, docs and bug fixes. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Anyone who contributes valuable code that gets merged earns a permanent mention on the official open-lip-sync website once it's live, if they want one.
+Anyone who contributes valuable code that gets merged earns a permanent mention on the official website, [openlipsync.com](https://openlipsync.com), if they want one.
 
 ## License
 
