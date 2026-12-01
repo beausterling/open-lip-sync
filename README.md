@@ -53,7 +53,7 @@ Placement and tracking:
 - `--track auto|face|point|none`: `auto` (the default) follows a face, unless you give `--x/--y`.
 - `--mouth-scale 1.2`: with face tracking, makes the mouth bigger or smaller relative to the face.
 - `--profile-at 70`: how far the measured head turn must go (in degrees) to count as a full side profile. Lower it if profiles show the 3/4 mouth.
-- `--no-cover`: face tracking paints over the real lips with the surrounding skin so only the cartoon mouth shows; this turns that off.
+- `--no-cover`: face tracking hides the real lips by copying the skin from just below them and blending it in (Poisson blending), so stubble and skin texture stay and only the cartoon mouth shows. This turns that off.
 - `--save-track t.json` / `--track-file t.json`: track once, then re-render instantly.
 - `--debug`: draws the tracked point, turn, tilt and size on the video. Red means the face was lost there and the position is filled in.
 - `--x --y --mouth-width --angle --turn`: manual placement. Values up to 1 are fractions of the frame; bigger values are pixels. `--turn 45` draws a 3/4 mouth and `--turn 90` a profile (negative values face left).

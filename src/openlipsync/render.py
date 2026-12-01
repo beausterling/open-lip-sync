@@ -158,28 +158,34 @@ class SpritePack:
         return self._cache[key]
 
 
-def cover_mouth(frame: np.ndarray, lips: list, grow: float = 0.18) -> np.ndarray:
-    """Paint over the real lips (inpainting from the surrounding skin) so only the
-    cartoon mouth shows."""
+def cover_mouth(frame: np.ndarray, lips: list, grow: float = 0.08) -> np.ndarray:
+    """Hide the real lips under real skin: copy the patch of skin just below the
+    mouth (chin), and Poisson-blend it over the lips so colour and light match while
+    stubble, pores and grain stay. Falls back to inpainting near the frame edge."""
     import cv2
     pts = np.array(lips, np.float32)
     c = pts.mean(0)
     pts = c + (pts - c) * (1 + grow)
-    span = float(np.ptp(pts[:, 0]))
-    pad = int(span * 0.35) + 4
     H, W = frame.shape[:2]
-    x0, y0 = (np.floor(pts.min(0)).astype(int) - pad).clip(0)
-    x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
-    x1, y1 = min(W, x1), min(H, y1)
-    if x1 - x0 < 4 or y1 - y0 < 4:
+    x0, y0 = np.floor(pts.min(0)).astype(int)
+    x1, y1 = np.ceil(pts.max(0)).astype(int)
+    pad = max(3, int((x1 - x0) * 0.06))
+    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+    if x0 < 1 or y0 < 1 or x1 > W - 1 or x1 - x0 < 6 or y1 - y0 < 4:
         return frame
-    roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
-    mask = np.zeros(roi.shape[:2], np.uint8)
+    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
     cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
-    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, int(span * 0.04)))
-    filled = cv2.inpaint(roi, mask, max(3, int(span * 0.12)), cv2.INPAINT_TELEA)
-    soft = cv2.GaussianBlur(mask, (0, 0), max(1.0, span * 0.03)).astype(np.float32)[..., None] / 255.0
-    frame[y0:y1, x0:x1] = (filled * soft + roi * (1 - soft)).astype(np.uint8)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, pad // 2))
+    shift = int((y1 - y0) * 1.05)  # the skin just under the lower lip
+    if y1 + shift <= H - 1:
+        src = np.ascontiguousarray(frame[y0 + shift:y1 + shift, x0:x1])
+        center = ((x0 + x1) // 2, (y0 + y1) // 2)
+        try:
+            return cv2.seamlessClone(src, frame, mask, center, cv2.NORMAL_CLONE)
+        except cv2.error:
+            pass
+    roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
+    frame[y0:y1, x0:x1] = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA)
     return frame
 
 
