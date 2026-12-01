@@ -131,3 +131,17 @@ def test_point_tracker_follows_a_moving_zooming_patch():
     errs = [math.hypot(out[i][0] - truth[i][0], out[i][1] - truth[i][1]) for i in range(1, 90) if out.get(i)]
     assert len(errs) == 89 and max(errs) < 6
     assert abs(out[89][2] - truth[89][2]) < 0.08
+
+
+def test_mirror_pass_keeps_trying_while_a_face_is_missing():
+    # a profile the detector misses for several frames in a row must keep getting the
+    # mirror retry, not only on the first missed frame (the two-person dialogue bug)
+    from openlipsync.track import _want_mirror
+    two, one = [{}, {}], [{}]
+    cands = [two] * 10
+    assert _want_mirror(1, cands, 30)
+    cands += [one] * 5                    # five frames in a row with only one face found
+    assert _want_mirror(1, cands, 30)
+    assert not _want_mirror(2, cands, 30)
+    assert not _want_mirror(1, [one] * 40, 30)   # only ever one face: nothing to look for
+    assert _want_mirror(0, [], 30)               # nothing found: always try

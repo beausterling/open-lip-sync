@@ -145,7 +145,7 @@ def detect_people(src, W: int, H: int, fps: float, n: int, loop: bool = True, pr
                 "box": [round(float(x0)), round(float(y0)), round(float(x1)), round(float(y1))]}
 
     cands, thumbs = [], []
-    prev_count = 0
+    window = max(2, int(round(fps)))      # how many faces were on screen in the last second
     with vision.FaceLandmarker.create_from_options(options(vision.RunningMode.VIDEO)) as lm, \
             vision.FaceLandmarker.create_from_options(options(vision.RunningMode.IMAGE)) as still:
         for i, img in enumerate(media.read_frames(src, aw, ah, fps, n / fps, loop=loop)):
@@ -155,8 +155,10 @@ def detect_people(src, W: int, H: int, fps: float, n: int, loop: bool = True, pr
             res = lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=img),
                                       int(round(i * 1000 / fps)))
             found = [cand(pts, img, False) for pts in (res.face_landmarks or [])]
-            if len(found) < max(1, prev_count):
-                # MediaPipe often finds a profile facing one way but not the other: try the mirror image
+            # MediaPipe often finds a profile facing one way but not the other: when a face that
+            # was there in the last second is missing, try the mirror image. (Comparing with the
+            # previous frame only would give up after one missed frame.)
+            if _want_mirror(len(found), cands, window):
                 flip = np.ascontiguousarray(img[:, ::-1])
                 res2 = still.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=flip))
                 for pts in (res2.face_landmarks or []):
@@ -164,7 +166,6 @@ def detect_people(src, W: int, H: int, fps: float, n: int, loop: bool = True, pr
                     if all(math.hypot(c["face"]["x"] - o["face"]["x"], c["face"]["y"] - o["face"]["y"])
                            > 0.5 * max(1.0, o["face"]["span"]) for o in found):
                         found.append(c)
-            prev_count = len(found)
             cands.append(found)
             if progress:
                 progress(i + 1, n)
@@ -172,6 +173,13 @@ def detect_people(src, W: int, H: int, fps: float, n: int, loop: bool = True, pr
     tracks = ppl.link(cands, cuts, fps)
     groups = ppl.group(tracks, fps)
     return groups, cuts, len(cands)
+
+
+def _want_mirror(n_found: int, cands: list, window: int) -> bool:
+    """Run the mirror pass when fewer faces were found than were on screen in the last
+    `window` frames (or none at all)."""
+    recent = max((len(c) for c in cands[-window:]), default=0)
+    return n_found < max(1, recent)
 
 
 def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progress=None,
