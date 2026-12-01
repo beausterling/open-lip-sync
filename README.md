@@ -62,7 +62,7 @@ There are nine shapes, based on the classic animator's mouth chart:
 |---|---|
 | `rest` | silence |
 | `mbp` | M, B, P (lips pressed) |
-| `ee` | EE, S, T, K, N, most consonants (teeth together) |
+| `ee` | EE, S, T, K, N, most consonants (narrow, top teeth only) |
 | `eh` | EH, AE, the "uh" sound |
 | `ah` | AH (wide open) |
 | `oh` | OH, AW, ER, R (rounded) |

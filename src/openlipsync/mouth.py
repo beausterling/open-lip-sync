@@ -73,8 +73,8 @@ SHAPES: dict[str, MouthPose] = {
     "rest": MouthPose(width=0.6, smile=0.04, tilt=0.004),
     # (A) M, B, P: lips pressed, a slightly heavier line
     "mbp": MouthPose(width=0.56, smile=0.012, tilt=0.005, press=1.7),
-    # (B) EE, S, T, K, N...: teeth together, lips apart
-    "ee": MouthPose(width=0.88, upper=0.075, lower=0.08, top_teeth=0.046, bottom_teeth=0.04,
+    # (B) EE, S, T, K, N...: narrow opening, top teeth only (bottom teeth stay hidden)
+    "ee": MouthPose(width=0.88, upper=0.07, lower=0.085, top_teeth=0.056,
                     smile=0.045, tilt=0.008, upper_shape=0.3, lower_shape=0.45, corner=0.018),
     # (C) EH, AE, schwa: mid open, top teeth
     "eh": MouthPose(width=0.82, upper=0.09, lower=0.19, top_teeth=0.055, tongue=0.25, tongue_x=0.1,
