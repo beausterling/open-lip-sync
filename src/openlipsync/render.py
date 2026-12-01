@@ -335,3 +335,38 @@ def grid_frame(frame: np.ndarray) -> Image.Image:
         d.text((x + 3, 3), f"{i / 10:.1f}", fill=(255, 0, 255), font_size=fs)
         d.text((3, y + 3), f"{i / 10:.1f}", fill=(255, 0, 255), font_size=fs)
     return img
+
+
+def _frame_at(path, W: int, H: int, t: float) -> np.ndarray:
+    import subprocess
+    cmd = ["ffmpeg", "-v", "error"] + ([] if t <= 0 else ["-ss", f"{t:.3f}"]) + [
+        "-i", str(path), "-frames:v", "1", "-vf", f"scale={W}:{H}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    buf = subprocess.run(cmd, capture_output=True).stdout
+    if len(buf) < W * H * 3:
+        return np.zeros((H, W, 3), np.uint8)
+    return np.frombuffer(buf[:W * H * 3], np.uint8).reshape(H, W, 3)
+
+
+def people_sheet(path, W: int, H: int, people: list[dict], tile: int = 260) -> Image.Image:
+    """One tile per person (their best look), with their number and screen time."""
+    cols = min(4, len(people))
+    rows = (len(people) + cols - 1) // cols
+    pad, foot = 12, 54
+    sheet = Image.new("RGB", (cols * (tile + pad) + pad, rows * (tile + foot + pad) + pad), (253, 248, 238))
+    d = ImageDraw.Draw(sheet)
+    for k, p in enumerate(people):
+        frame = _frame_at(path, W, H, p["best_time"])
+        x0, y0, x1, y1 = p["box"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        half = max(x1 - x0, y1 - y0) * 0.95
+        crop = Image.fromarray(frame).crop((int(cx - half), int(cy - half), int(cx + half), int(cy + half)))
+        crop = crop.resize((tile, tile), Image.LANCZOS)
+        gx, gy = pad + (k % cols) * (tile + pad), pad + (k // cols) * (tile + foot + pad)
+        sheet.paste(crop, (gx, gy))
+        d.rectangle([gx, gy, gx + tile - 1, gy + tile - 1], outline=(26, 26, 31), width=3)
+        d.rounded_rectangle([gx + 8, gy + 8, gx + 64, gy + 64], 12, fill=(255, 210, 63), outline=(26, 26, 31), width=3)
+        d.text((gx + 36, gy + 36), str(p["person"]), fill=(26, 26, 31), font_size=36, anchor="mm")
+        spans = ", ".join(f"{a:g}-{b:g}s" for a, b in p["on_screen"][:3]) + (" ..." if len(p["on_screen"]) > 3 else "")
+        d.text((gx, gy + tile + 6), f"person {p['person']}: {p['seconds_on_screen']:g}s on screen", fill=(26, 26, 31), font_size=17)
+        d.text((gx, gy + tile + 28), spans, fill=(110, 103, 98), font_size=15)
+    return sheet

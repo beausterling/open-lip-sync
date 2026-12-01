@@ -1,6 +1,6 @@
 ---
 name: open-lip-sync
-description: Put a talking cartoon mouth on any video, photo or drawing (a person, pet, object or doodle), driven by any voice file such as an ElevenLabs line, using the open-source open-lip-sync tool. It runs offline. Also turns the user's own mouth art (a set of images, one picture or a video) into a reusable mouth library. Use for "lip sync this", "make it talk", "cartoon mouth", "South Park mouth", "open-lip-sync", "openlipsync", or "use my own mouth drawings".
+description: Put a talking cartoon mouth on any video, photo or drawing (a person, pet, object or doodle), driven by any voice file such as an ElevenLabs line, using the open-source open-lip-sync tool. It runs offline. Also turns the user's own mouth art (a set of images, one picture or a video) into a reusable mouth library. Handles several people in one video (pick who talks, or make two characters hold a dialogue) and follows animals and objects for the whole clip. Use for "lip sync this", "make it talk", "cartoon mouth", "South Park mouth", "make the guy on the left say this", "make them talk to each other", "open-lip-sync", "openlipsync", or "use my own mouth drawings".
 ---
 
 # open-lip-sync
@@ -45,6 +45,43 @@ openlipsync mouth voice.mp3 -o mouth.mov
 ```
 
 For the point and still modes, open `frame-grid.png` yourself and read the mouth's x and y off the grid. Values are fractions of the frame.
+
+### Several people: pick who talks
+
+With more than one person in the video, the tool numbers everyone and follows only the person you pick. It keeps following them as they move, through cuts and when they swap places. The mouth disappears while they're off screen and comes back when they return. With no pick, it follows person 1, the one on screen the most.
+
+```bash
+openlipsync people clip.mp4          # writes people.png: everyone numbered, and prints when each is on screen
+openlipsync sync clip.mp4 voice.mp3 --person 2 -o out.mp4
+# or point at them: the face nearest a spot (fractions of the frame) at a given second
+openlipsync sync clip.mp4 voice.mp3 --pick 0.72,0.4 --at 3.5 -o out.mp4
+```
+
+1. Run `people` and open `people.png` yourself.
+2. Match the user's description ("the woman on the left", "the guy in the red cap") to a number.
+3. If two people look alike, or you're not sure, show the user `people.png` and ask them which number.
+
+**Two characters talking (a dialogue).** Run once for each speaker. The second run goes on the first run's output, with that speaker's voice and `--keep-audio` so the first voice stays in the mix:
+
+```bash
+openlipsync sync clip.mp4 alice.mp3 --person 1 -o step1.mp4
+openlipsync sync step1.mp4 bob.mp3 --pick 0.7,0.45 --at 2 --keep-audio -o final.mp4
+```
+
+Each voice file should cover the whole video, with silence while the other character speaks. Use `--pick` for the second run: the numbering can shift once the first person has a cartoon mouth.
+
+### Animals and objects: follow them for the whole video
+
+```bash
+openlipsync frame pet.mp4 --at 4      # find a moment where the subject is clear, then read x/y off the grid
+openlipsync sync pet.mp4 voice.mp3 --track point --x 0.65 --y 0.68 --at 4 --mouth-width 0.12 -o out.mp4
+```
+
+- **Both directions:** tracking starts at `--at` and runs forwards and backwards from there.
+- **No drift:** the tool remembers what the subject looks like, so the position and size stay locked on it over long clips while it moves, zooms and turns.
+- **Off screen and cuts:** the mouth is hidden while the subject is out of shot, and the subject is found again after a cut.
+- **When re-finding fails:** if the subject comes back looking very different (for example, from behind), the mouth stays hidden for that shot. Render that part separately with its own `--x/--y --at`.
+- **Several animals or objects:** pick the one you want with `--x/--y`. For a dialogue, chain two runs with `--keep-audio`, as above.
 
 Useful options:
 - `--mouth-scale 1.2` makes the mouth bigger relative to the face (face mode).
@@ -96,6 +133,8 @@ The nine shapes, for naming art:
 ## Troubleshooting
 
 - "no face found" or the mouth is in the wrong place: try `--track point` with `--x/--y`. Also check `--debug`.
+- The mouth is on the wrong person: run `openlipsync people`, then pass `--person N`, or `--pick X,Y --at T`.
+- An animal's mouth vanishes partway through: the subject was lost (out of shot, or it changed too much). Start from a clearer moment with `--at`, or render that stretch on its own.
 - A profile shows the 3/4 mouth: lower `--profile-at` (default 70).
 - The mouth is too big or small: `--mouth-scale`, or `--mouth-width` in point and still modes.
 - The mouth is out of time with the voice: install whisper-cpp. Without it the tool falls back to loudness only.

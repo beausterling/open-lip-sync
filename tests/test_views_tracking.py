@@ -70,3 +70,64 @@ def test_find_cuts():
     a, b = rng.uniform(0, 255, (48, 48, 3)), rng.uniform(0, 255, (48, 48, 3))
     thumbs = [a + rng.normal(0, 1, a.shape) for _ in range(10)] + [b + rng.normal(0, 1, b.shape) for _ in range(10)]
     assert find_cuts(thumbs) == [10]
+
+
+def _cand(x, y, span=100.0, sig=None):
+    f = {"x": x, "y": y, "span": span, "angle": 0.0, "turn_eyes": 0.0, "turn_nose": 0.0}
+    return {"face": f, "lips": None, "sig": sig, "box": [0, 0, 1, 1]}
+
+
+def test_people_stay_apart_and_rejoin_across_a_cut():
+    from openlipsync import people as ppl
+    a = np.zeros(384, np.float32); a[[5, 133, 261]] = 1      # person A's colours
+    b = np.zeros(384, np.float32); b[[70, 200, 330]] = 1     # person B's colours
+    fps = 30
+    frames = []
+    for i in range(30):                                     # shot 1: A left, B right
+        frames.append([_cand(300 + i, 400, sig=a), _cand(1500 - i, 420, sig=b)])
+    for i in range(30):                                     # shot 2 (cut): they swap sides
+        frames.append([_cand(1500, 400, sig=a), _cand(300, 420, sig=b)])
+    for i in range(30):                                     # shot 3: only B
+        frames.append([_cand(900, 400, sig=b)])
+    groups = ppl.group(ppl.link(frames, [30, 60], fps), fps)
+    assert len(groups) == 2
+    b_person = next(k for k, g in enumerate(groups) if ppl.person_frames(g, 90)[80] is not None)
+    per = ppl.person_frames(groups[b_person], 90)
+    assert per[0]["face"]["x"] > 1000 and per[40]["face"]["x"] < 1000   # followed B through the swap
+    assert ppl.pick(groups, 1500, 400, 0, fps) == b_person                # B starts on the right
+    assert ppl.pick(groups, 300, 400, 45, fps) == b_person                # after the swap B is on the left
+
+
+def test_mouth_hidden_when_subject_leaves():
+    from openlipsync.track import _away
+    idx = list(range(0, 30)) + list(range(100, 130))      # gone for 70 frames (2.3 s) mid-shot
+    away = _away(idx, 160, 30)
+    assert not away[35] and away[60] and not away[98]    # a short grace each side, hidden in between
+    assert away[150] and not away[131]                   # gone at the end of the shot too
+    assert not any(_away(list(range(0, 30)) + list(range(50, 60)), 60, 30))   # a 0.6 s blink is filled in
+
+
+def test_point_tracker_follows_a_moving_zooming_patch():
+    import math
+    from openlipsync.track import _Follower
+    rng = np.random.default_rng(3)
+    import cv2
+    tex = cv2.GaussianBlur(rng.uniform(0, 255, (400, 400)).astype(np.float32), (0, 0), 3)
+    tex = cv2.normalize(tex, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    grays, truth = [], []
+    for i in range(90):
+        s, cx, cy = 1.0 + 0.3 * math.sin(i / 20), 200 + 60 * math.sin(i / 15), 150 + 20 * math.cos(i / 11)
+        m = cv2.getRotationMatrix2D((200, 200), 0, s)
+        m[0, 2] += cx - 200; m[1, 2] += cy - 200
+        g = np.full((300, 400), 128, np.uint8)
+        patch = cv2.warpAffine(tex, m, (400, 300), borderMode=cv2.BORDER_CONSTANT, borderValue=128)
+        circle = np.zeros((300, 400), np.uint8); cv2.circle(circle, (int(cx), int(cy)), int(90 * s), 1, -1)
+        g = np.where(circle > 0, patch, g)
+        grays.append(g); truth.append((cx, cy, s))
+    fol = _Follower(grays, [], 40, 30)
+    st = (truth[0][0], truth[0][1], 1.0, 0.0)
+    fol.remember(0, *st)
+    out = fol.run(0, +1, st)
+    errs = [math.hypot(out[i][0] - truth[i][0], out[i][1] - truth[i][1]) for i in range(1, 90) if out.get(i)]
+    assert len(errs) == 89 and max(errs) < 6
+    assert abs(out[89][2] - truth[89][2]) < 0.08

@@ -41,7 +41,12 @@ def _track(args, src, W, H, fps, n):
     from . import track as trk
     mode = args.track
     if mode == "auto":
-        mode = "none" if (args.x is not None or args.y is not None or args.keys) else "face"
+        if args.person or args.pick:
+            mode = "face"
+        else:
+            mode = "none" if (args.x is not None or args.y is not None or args.keys) else "face"
+    if (args.person or args.pick) and mode != "face":
+        raise SystemExit("--person and --pick pick a face; for an animal or object use --track point --x .. --y .. --at ..")
     if args.track_file:
         raw = trk.load(args.track_file)
     elif mode == "none":
@@ -53,14 +58,19 @@ def _track(args, src, W, H, fps, n):
             f"\r  tracking {label} {i}/{k} ({i / max(1e-6, time.time() - t0):.0f} fps)",
             end="", file=sys.stderr, flush=True)
         if mode == "face":
-            raw = trk.track_face(src, W, H, fps, n, loop=not args.no_loop, progress=prog)
+            pick = None
+            if args.pick:
+                px, py = (float(v) for v in args.pick.split(","))
+                pick = (px * W if px <= 1 else px, py * H if py <= 1 else py, args.at)
+            raw = trk.track_face(src, W, H, fps, n, loop=not args.no_loop, progress=prog,
+                                 person=args.person, pick=pick)
         else:
             x = (args.x if args.x is not None else 0.5)
             y = (args.y if args.y is not None else 0.62)
             x, y = (x * W if x <= 1 else x), (y * H if y <= 1 else y)
             w = args.mouth_width if args.mouth_width is not None else 0.2
             w = w * W if w <= 1 else w
-            raw = trk.track_point(src, W, H, fps, n, x, y, w, loop=not args.no_loop, progress=prog)
+            raw = trk.track_point(src, W, H, fps, n, x, y, w, loop=not args.no_loop, progress=prog, at=args.at)
         print("", file=sys.stderr)
         if args.save_track:
             trk.save(raw, args.save_track)
@@ -70,6 +80,12 @@ def _track(args, src, W, H, fps, n):
         print(f"openlipsync: no face found ({raw['found']} frames); placing the mouth by --x/--y instead. "
               "For animals and objects try --track point --x .. --y ..", file=sys.stderr)
         return None, None
+    if raw["mode"] == "face" and raw.get("people") and len(raw["people"]) > 1:
+        print(f"openlipsync: {len(raw['people'])} people found; following person {raw['person']} "
+              "(see them all with `openlipsync people`; choose with --person N or --pick X,Y --at T)", file=sys.stderr)
+    if raw["mode"] == "point":
+        print(f"openlipsync: subject followed on {raw['found']}/{len(raw['frames'])} frames "
+              "(the mouth is hidden where it's out of shot)", file=sys.stderr)
     places = [Place(**p) if p else None for p in trk.placements(raw, args.mouth_scale, args.profile_at)]
     if raw.get("cuts"):
         print(f"openlipsync: {len(raw['cuts'])} cuts found; the mouth jumps to the new spot at each one", file=sys.stderr)
@@ -96,7 +112,14 @@ def cmd_sync(args) -> None:
     cut_set = set(raw.get("cuts", [])) if raw else set()
     print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}, "
           f"placement={'tracked ' + raw['mode'] if raw else 'fixed'}", file=sys.stderr)
-    writer = media.Writer(args.output, W, H, fps, args.audio)
+    audio_out = args.audio
+    if args.keep_audio and info.get("has_audio"):
+        # keep the video's own sound (e.g. the other character's lines from an earlier run) under the new voice
+        import subprocess, tempfile
+        audio_out = str(Path(tempfile.mkdtemp(prefix="ols-")) / "mix.wav")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(src), "-i", str(args.audio), "-filter_complex",
+                        "[0:a][1:a]amix=inputs=2:duration=longest:normalize=0[a]", "-map", "[a]", audio_out], check=True)
+    writer = media.Writer(args.output, W, H, fps, audio_out)
     t0 = time.time()
     frames = media.read_frames(src, W, H, fps, n / fps, loop=not args.no_loop)
     last = None
@@ -191,6 +214,33 @@ def cmd_frame(args) -> None:
     print(f"openlipsync: wrote {args.output} ({W}x{H}). Read --x/--y off the grid.", file=sys.stderr)
 
 
+def cmd_people(args) -> None:
+    from . import track as trk
+    from .render import people_sheet
+    info = media.probe(args.video)
+    if "width" not in info:
+        raise SystemExit(f"{args.video} has no video in it")
+    W, H = info["width"], info["height"]
+    fps = args.fps or (info["fps"] if not media.is_image(args.video) else 30.0)
+    dur = info["duration"] if not media.is_image(args.video) else 1.0 / fps
+    n = max(1, int(dur * fps))
+    t0 = time.time()
+    prog = lambda i, k: (i % 30 == 0 or i == k) and print(  # noqa: E731
+        f"\r  finding faces {i}/{k} ({i / max(1e-6, time.time() - t0):.0f} fps)", end="", file=sys.stderr, flush=True)
+    groups, cuts, m = trk.detect_people(args.video, W, H, fps, n, loop=False, progress=prog)
+    print("", file=sys.stderr)
+    from . import people as ppl
+    info_p = ppl.summary(groups, fps, W, H)
+    if not info_p:
+        print("openlipsync: no faces found. For animals and objects use --track point (see `openlipsync frame`).",
+              file=sys.stderr)
+    else:
+        people_sheet(args.video, W, H, info_p).save(args.output)
+        print(f"openlipsync: {len(info_p)} people -> {args.output}", file=sys.stderr)
+    import json
+    print(json.dumps({"people": info_p, "cuts_at": [round(c / fps, 2) for c in cuts]}, indent=1))
+
+
 def _common_audio(p):
     p.add_argument("--engine", choices=["auto", "whisper", "energy"], default="auto",
                    help="auto = whisper if installed, else energy")
@@ -227,6 +277,11 @@ def main(argv=None) -> None:
     p.add_argument("--mouth-scale", type=float, default=1.0, help="with face tracking: mouth size vs the face")
     p.add_argument("--profile-at", type=float, default=70.0,
                    help="with face tracking: measured head turn (deg) that counts as a full profile")
+    p.add_argument("--person", type=int, help="with several people: follow person N, numbered by `openlipsync people` "
+                   "(default 1 = the one on screen most)")
+    p.add_argument("--pick", help="follow the face nearest this spot, X,Y (fractions or pixels), seen at --at seconds")
+    p.add_argument("--at", type=float, default=0.0,
+                   help="time in seconds that --pick, or --x/--y with --track point, refer to (default 0)")
     p.add_argument("--no-cover", action="store_true", help="with face tracking: don't paint over the real lips")
     p.add_argument("--save-track", help="write the tracking data to this JSON")
     p.add_argument("--track-file", help="reuse tracking data from --save-track instead of tracking again")
@@ -240,6 +295,8 @@ def main(argv=None) -> None:
                    help="fixed head turn in degrees (+ = facing frame right): 45 = 3/4 view, 90 = profile")
     p.add_argument("--keys", help="JSON keyframes [{t, x, y, width, angle, turn}] for a moving mouth")
     p.add_argument("--no-loop", action="store_true", help="hold the last frame instead of looping a short video")
+    p.add_argument("--keep-audio", action="store_true",
+                   help="mix the video's own sound under the new voice (for a second character in a dialogue)")
     _common_audio(p)
     _common_look(p)
     p.set_defaults(func=cmd_sync)
@@ -276,6 +333,12 @@ def main(argv=None) -> None:
     p.add_argument("--tolerance", type=float, default=40.0, help="how far a colour can be from the background and still be cleared")
     p.add_argument("--front-only", action="store_true", help="skip the generated 3/4 and profile views")
     p.set_defaults(func=lambda a: __import__("openlipsync.pack", fromlist=["main"]).main(a))
+
+    p = sub.add_parser("people", help="find everyone in a video and number them, to pick one with --person N")
+    p.add_argument("video")
+    p.add_argument("-o", "--output", default="people.png", help="contact sheet with each person's number")
+    p.add_argument("--fps", type=float, help="frames per second to analyse (default: the video's)")
+    p.set_defaults(func=cmd_people)
 
     p = sub.add_parser("frame", help="grab a frame with a placement grid, to pick --x/--y")
     p.add_argument("video")

@@ -11,7 +11,8 @@
 ## What it does
 
 - Lip syncs a person on camera: face tracking follows the mouth through head turns, three-quarter and side-profile views, and hides the real lips under a soft skin-tone patch.
-- Lip syncs pets, objects and drawings with point tracking (optical flow from a point you pick) or a fixed placement for still images.
+- Handles several people in one video: `openlipsync people` numbers everyone, `--person N` or `--pick X,Y --at T` chooses who talks, and chained runs with `--keep-audio` make two characters hold a dialogue.
+- Lip syncs pets, objects and drawings with point tracking from a point you pick (followed forwards and backwards, position and size locked to the subject, re-found after cuts) or a fixed placement for still images.
 - Uses whisper.cpp locally for word timings; each phoneme maps to one of nine animator mouth shapes (rest, MBP, EE, EH, AH, OH, OO, FV, L).
 - Exports a finished MP4 with the new audio, or only the mouth on a transparent background (ProRes 4444 or WebM) for After Effects, Premiere, Blender or Remotion.
 - `openlipsync pack` turns your own mouth art (a set of images, one picture, or a video) into a reusable mouth library.
@@ -25,6 +26,7 @@
 
     openlipsync sync talking-head.mp4 voice.mp3 -o out.mp4
     openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 -o out.mp4
+    openlipsync people group.mp4 && openlipsync sync group.mp4 voice.mp3 --person 2 -o out.mp4
     openlipsync mouth voice.mp3 -o mouth.mov
     openlipsync pack my-mouth-art/ -o my-mouth
 

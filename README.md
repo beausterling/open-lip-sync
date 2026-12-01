@@ -49,12 +49,32 @@ cp -r /tmp/ols/skills/open-lip-sync ~/.claude/skills/     # or ~/.codex/skills, 
 # a person on camera: the face is found and followed automatically
 openlipsync sync talking-head.mp4 new-voice.mp3 -o out.mp4
 
-# a dog, a toy, a drawing: say where its mouth is on the first frame, and it's followed from there
-openlipsync frame pet.mp4                      # writes a frame with a 0.1 grid, to read x/y off
-openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --mouth-width 0.13 -o out.mp4
+# a dog, a toy, a drawing: say where its mouth is at one moment (--at, default 0 s); it's followed both ways from there
+openlipsync frame pet.mp4 --at 4               # writes a frame with a 0.1 grid, to read x/y off
+openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --at 4 --mouth-width 0.13 -o out.mp4
 
 # fixed placement, nothing tracked (good for stills)
 openlipsync sync drawing.png voice.mp3 --x 0.5 --y 0.66 --mouth-width 0.3 -o out.mp4
+
+# several people: number everyone, then pick who talks
+openlipsync people group.mp4                   # writes people.png with everyone numbered
+openlipsync sync group.mp4 voice.mp3 --person 2 -o out.mp4
+```
+
+### Several people, or a dialogue
+
+`openlipsync people VIDEO` numbers everyone in the video: person 1 is on screen the most. It writes `people.png` (one tile per person) and prints, as JSON, when each one is on screen. Then:
+
+- `--person N` follows that person.
+- `--pick X,Y --at T` follows the face nearest that spot at that second. The spot is in fractions of the frame, read off `openlipsync frame VIDEO --at T`.
+
+The tool tells people apart by where they are from frame to frame and, across cuts, by what they look like (the colours of the face, hair and clothes). The mouth follows the person you picked as they move, through cuts and when people swap places. It disappears while they're off screen. Two faces seen at the same moment are never treated as the same person.
+
+For two characters talking to each other, run once per speaker. The second run goes on the first run's output, with `--keep-audio` so the first voice stays in the mix:
+
+```bash
+openlipsync sync clip.mp4 alice.mp3 --person 1 -o step1.mp4
+openlipsync sync step1.mp4 bob.mp3 --pick 0.7,0.45 --at 2 --keep-audio -o final.mp4
 ```
 
 The output is the original video with the new audio and the mouth on top. It runs as long as the audio does. If the video is shorter, it loops (`--no-loop` holds the last frame instead). A still image works the same way as a video.
@@ -68,11 +88,16 @@ The output is the original video with the new audio and the mouth on top. It run
 | `timeline AUDIO` | Analyses the audio into a JSON of words and mouth cues |
 | `library` | Draws every mouth shape in every view on one sheet. `--export DIR` writes one PNG per shape and view instead |
 | `pack ART -o DIR` | Turns your own mouth art (a folder of images, one picture, or a video) into a mouth library for `--sprites` |
-| `frame VIDEO` | Grabs a frame with a placement grid, so you can read off `--x` and `--y` |
+| `people VIDEO` | Finds everyone in a video, numbers them (`people.png`) and prints when each is on screen, for `--person N` |
+| `frame VIDEO` | Grabs a frame with a placement grid, so you can read off `--x` and `--y` (`--at` seconds) |
 
 Placement and tracking:
 
 - `--track auto|face|point|none`: `auto` (the default) follows a face, unless you give `--x/--y`.
+- `--person N`: with several people, follow person N from `openlipsync people` (default 1, the one on screen the most).
+- `--pick X,Y --at T`: follow the face nearest that spot at that second.
+- `--at T`: the second that `--pick`, or `--x/--y` with `--track point`, refer to. Tracking runs forwards and backwards from there.
+- `--keep-audio`: mix the video's own sound under the new voice (for the second speaker in a dialogue).
 - `--mouth-scale 1.2`: with face tracking, makes the mouth bigger or smaller relative to the face.
 - `--profile-at 70`: how far the measured head turn must go (in degrees) to count as a full side profile. Lower it if profiles show the 3/4 mouth.
 - `--no-cover`: face tracking hides the person's real lips on every frame under a clean, soft patch of their own skin tone. The patch is shaped from their actual lip outline (not the cartoon), rounded off and grown past the corners where the lips meet, with a wide feathered edge. It's pinned to the face and smoothed over time, and shots where the head is side on (where face landmarks are noisier) are smoothed harder, so it glides with the head instead of jittering. The colour comes from the bare skin around the mouth, leaving out stubble and shadow, so there's no texture under the cartoon. Turned away from the camera, the backdrop's colour is read from well in front of the face: the patch never paints skin onto it, and side on it redraws the profile without lips, backdrop in front of a straight face line and skin behind it. This flag turns the cover off. `--cover-only` renders just the cover, with no cartoon mouth, to check it.
@@ -161,7 +186,7 @@ Files are named `ah.png` (front), `ah_34_right.png`, `ah_34_left.png`, `ah_profi
 2. **Sounds.** Each word becomes phonemes (the CMU pronouncing dictionary, plus spelling rules for names and slang). The phonemes are spread across the word's time, with vowels held longer than consonants.
 3. **Shapes.** Each phoneme maps to one of the nine shapes. For each video frame, the shape that covers most of the frame wins. M, B, P and F, V get priority because they're short but your eye looks for them. Shapes appear 40 ms before their sound, the way animators lead.
 4. **Loudness check.** Where whisper says a word is still going but the audio is silent, the mouth closes. Where there's sound but no word (a laugh, a grunt), loudness drives the mouth.
-5. **Place.** Face tracking (MediaPipe's face landmarks, run on a 720-pixel copy of each frame) gives the lip line, the head's tilt and how far it's turned. The mouth's size comes from the 3D distance between the outer eye corners, which stays the same as the head turns. If no face is found, it tries again on a mirrored copy of the frame, because MediaPipe often finds a profile facing one way but not the other. Hard cuts are detected, either from the picture changing all at once or from the face jumping in place, size or angle between two frames. Each shot is then handled on its own: at a cut, the mouth jumps straight to the face in the new shot instead of sliding there, and a shot with no face gets no mouth. Within a shot, frames where the face is lost are filled in from the frames on either side, and everything is smoothed to remove jitter. Side on, the cartoon's front edge sits on the face line the cover redraws, just behind the front of the real lips, and the mouth sits a little lower, because a cartoon mouth opens by dropping its jaw. Point tracking follows the texture around your starting point with optical flow, so it keeps up with moves, zooms and rotation.
+5. **Place.** Face tracking (MediaPipe's face landmarks, run on a 720-pixel copy of each frame) gives the lip line, the head's tilt and how far it's turned. The mouth's size comes from the 3D distance between the outer eye corners, which stays the same as the head turns. If no face is found, it tries again on a mirrored copy of the frame, because MediaPipe often finds a profile facing one way but not the other. Hard cuts are detected, either from the picture changing all at once or from the face jumping in place, size or angle between two frames. Each shot is then handled on its own: at a cut, the mouth jumps straight to the face in the new shot instead of sliding there, and a shot with no face gets no mouth. Within a shot, frames where the face is lost are filled in from the frames on either side, and everything is smoothed to remove jitter. Side on, the cartoon's front edge sits on the face line the cover redraws, just behind the front of the real lips, and the mouth sits a little lower, because a cartoon mouth opens by dropping its jaw. With several people, every face on every frame is found (up to 6 at once). Faces are linked from frame to frame by position and size into short tracks, and tracks are joined into people by their colours (face, hair, clothes). Tracks seen at the same moment are never joined. If the person you picked is gone for more than 1.5 seconds, the mouth is hidden. Point tracking follows the texture around your starting point with optical flow, so it keeps up with moves, zooms and rotation. It also remembers what the subject looks like (the starting look, plus new angles as it turns) and pulls every frame back onto that look, so the position and size don't drift over a long clip. When the flow jumps or the match gets weak, it searches the whole frame at a range of sizes. That finds the subject again after a cut or after it leaves the shot, and the mouth is hidden while it can't be found. On a 24-second test clip with known motion, cuts and a 3-second cut-away, the mouth stayed within about 1% of a mouth width of the true spot.
 6. **Draw.** The mouth is drawn in code at 4x size and scaled down for clean edges, turned to match the head, laid over each frame and muxed with the new audio by ffmpeg.
 
 `--engine energy` skips steps 1 to 3 and uses only loudness and hiss. It's less accurate but works for any language, singing, animal sounds or gibberish. It also runs if whisper isn't installed.
@@ -186,8 +211,8 @@ open-lip-sync starts with flat cartoon mouths because they're simple, fast and r
 ## Roadmap
 
 - Animal face detection, so pets don't need a starting point
-- Re-finding the subject after a cut in point-tracking mode (face mode already does)
-- Several faces in one shot, each with its own voice
+- Several speakers in one run (today it's one run per speaker, chained with `--keep-audio`)
+- Telling people apart by their face, not only their colours (for look-alikes in matching outfits)
 - More mouth styles (lips, beak, monster) and emotion variants (smile, frown, shout)
 - 3D: mouth shapes as blendshapes or visemes for 3D characters (Blender, glTF, game engines)
 - Live action: photoreal mouths that match the person

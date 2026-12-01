@@ -59,7 +59,8 @@
         "Lip sync any video or image to any audio file",
         "Word-accurate mouth shapes from local speech recognition (whisper.cpp)",
         "Face tracking with three-quarter and side-profile mouth views",
-        "Point tracking for animals, objects and drawings",
+        "Several people in one video: pick who talks, or make two characters hold a dialogue",
+        "Point tracking for animals, objects and drawings, with no drift and re-finding after cuts",
         "Hides the real lips under a soft skin-tone patch",
         "Turn your own mouth art into a reusable mouth library",
         "Transparent mouth-only export for video editors",
@@ -89,7 +90,8 @@
         { "@type": "Question", "name": "What is Open Lip Sync?", "acceptedAnswer": { "@type": "Answer", "text": "Open Lip Sync is a free, open-source tool that makes any video, photo or drawing talk. You give it a clip and a voice file, and it draws a 2D cartoon mouth (a black blob with white teeth and a red tongue) that mouths the words. It runs on your own computer from the command line." } },
         { "@type": "Question", "name": "Is Open Lip Sync free?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. It is MIT licensed, with no account, no credits and no watermark. Everything runs locally, so there is nothing to pay for per video." } },
         { "@type": "Question", "name": "How do I lip sync a video to an ElevenLabs voice?", "acceptedAnswer": { "@type": "Answer", "text": "Export the ElevenLabs line as an MP3 or WAV, then run: openlipsync sync your-video.mp4 elevenlabs-line.mp3 -o out.mp4. The face is found and followed automatically, and the output has the new audio with the cartoon mouth on top." } },
-        { "@type": "Question", "name": "Does it work on animals, objects and drawings?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. For anything that is not a human face, you tell it where the mouth is on the first frame with --track point --x --y, and it follows that spot through the video with optical flow. Still images and drawings work with a fixed placement." } },
+        { "@type": "Question", "name": "Can it handle several people in one video?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. openlipsync people numbers everyone in the video, and --person 2 (or --pick X,Y --at T) puts the mouth on that one person only, following them through moves, cuts and position swaps and hiding it while they are off screen. For a dialogue, run once per speaker and add --keep-audio on the second run." } },
+        { "@type": "Question", "name": "Does it work on animals, objects and drawings?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. For anything that is not a human face, you tell it where the mouth is at one moment with --track point --x --y --at, and it follows that spot forwards and backwards through the whole video, keeping position and size locked to the subject, hiding the mouth while it is out of shot and finding it again after cuts. Still images and drawings work with a fixed placement." } },
         { "@type": "Question", "name": "What happens to the person's real mouth?", "acceptedAnswer": { "@type": "Answer", "text": "With face tracking, the real lips are hidden on every frame under a soft patch of the person's own skin tone, shaped from their actual lip outline and pinned to the face. Side on, the profile is redrawn without lips. You can turn this off with --no-cover." } },
         { "@type": "Question", "name": "Can I use my own mouth drawings?", "acceptedAnswer": { "@type": "Answer", "text": "Yes. Run openlipsync pack with a folder of images, a single picture or a video of an animated mouth, and it builds a mouth library with nine shapes in front, three-quarter and profile views. Then pass it to sync with --sprites." } },
         { "@type": "Question", "name": "What do I need to run it?", "acceptedAnswer": { "@type": "Answer", "text": "macOS or Linux, Python 3.10 to 3.12, ffmpeg and uv. whisper.cpp is optional but makes the mouth follow the actual words. Windows through WSL should work but is untested." } },
@@ -149,7 +151,7 @@
     <li class="card reveal">
       <span class="stepNum">2</span>
       <h3>It finds the mouth</h3>
-      <p>Face tracking follows the lips, the head's tilt and how far it's turned, and sizes the mouth to the face. Hard cuts reset it instead of sliding. Pets, objects and drawings get point tracking from a spot you pick.</p>
+      <p>Face tracking follows the lips, the head's tilt and how far it's turned, and sizes the mouth to the face. With several people, it follows only the one you pick. Hard cuts reset it instead of sliding. Pets, objects and drawings get point tracking from a spot you pick.</p>
     </li>
     <li class="card reveal">
       <span class="stepNum">3</span>
@@ -278,8 +280,12 @@ openlipsync sync clip.mp4 voice.wav --sprites my-mouth -o out.mp4</code></pre>
       <p>Export the ElevenLabs line as an MP3 or WAV, then run <code>openlipsync sync your-video.mp4 elevenlabs-line.mp3 -o out.mp4</code>. The face is found and followed automatically, and the output has the new audio with the cartoon mouth on top. It works the same with any voice file: a recording, text-to-speech or a voice changer.</p>
     </details>
     <details>
+      <summary>Can it handle several people in one video?</summary>
+      <p>Yes. <code>openlipsync people</code> numbers everyone in the video, and <code>--person 2</code> (or <code>--pick X,Y --at T</code> to point at a face) puts the mouth on that one person only. It keeps following them as they move, through cuts and when people swap places, and hides the mouth while they're off screen. For two characters talking to each other, run once per speaker and add <code>--keep-audio</code> on the second run.</p>
+    </details>
+    <details>
       <summary>Does it work on animals, objects and drawings?</summary>
-      <p>Yes. For anything that isn't a human face, tell it where the mouth is on the first frame with <code>--track point --x --y</code> and it follows that spot with optical flow, through moves, zooms and rotation. Photos and drawings work with a fixed placement.</p>
+      <p>Yes. For anything that isn't a human face, tell it where the mouth is at one moment with <code>--track point --x --y --at</code>. It follows that spot forwards and backwards through the whole video, keeps the mouth's position and size locked to the subject as it moves, zooms and turns, hides it while the subject is out of shot and finds it again after a cut. Photos and drawings work with a fixed placement.</p>
     </details>
     <details>
       <summary>What happens to the person's real mouth?</summary>

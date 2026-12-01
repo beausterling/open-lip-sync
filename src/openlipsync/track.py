@@ -2,10 +2,12 @@
 
 face   MediaPipe Face Landmarker (runs locally). Gives the lip line, the head's
        size, tilt and turn, so the mouth follows the face, scales with it and
-       switches to the 3/4 and profile drawings as the head turns.
-point  For animals, objects and drawings: start from a point you give (--x/--y)
-       and follow the texture around it with optical flow. Follows moves, zoom
-       and rotation.
+       switches to the 3/4 and profile drawings as the head turns. Every face is
+       found and sorted into people (people.py); one chosen person is followed.
+point  For animals, objects and drawings: start from a point you give (--x/--y,
+       seen at --at seconds) and follow it both ways with optical flow, pulled
+       back onto remembered looks of the subject so it never drifts, and found
+       again after cuts.
 
 Both write the same per-frame track: x, y (lip line centre, px), width (sprite
 px), angle (deg, clockwise), turn (deg, + = facing frame right).
@@ -112,19 +114,38 @@ def face_jumps(frames: list) -> list[int]:
     return out
 
 
-def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progress=None) -> dict:
+def detect_people(src, W: int, H: int, fps: float, n: int, loop: bool = True, progress=None):
+    """Every face on every frame, sorted into people (see people.py).
+    Returns (people, cuts, n_frames_read)."""
     _need("cv2")
     mp = _need("mediapipe")
     from mediapipe.tasks.python import BaseOptions, vision
+    from . import people as ppl
 
     aw, ah = _analysis_size(W, H)
+    sx = W / aw
 
     def options(mode):
         return vision.FaceLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(face_model())), running_mode=mode, num_faces=1,
-            min_face_detection_confidence=0.35, min_face_presence_confidence=0.35, min_tracking_confidence=0.4)
+            base_options=BaseOptions(model_asset_path=str(face_model())), running_mode=mode,
+            num_faces=ppl.MAX_FACES, min_face_detection_confidence=0.35, min_face_presence_confidence=0.35,
+            min_tracking_confidence=0.4)
 
-    frames, lips, thumbs = [], [], []
+    def cand(pts, img, mirrored):
+        f = _face_frame(pts, W, H)
+        lp = [(pts[k].x * W, pts[k].y * H) for k in LIPS_OUTER]
+        xy = np.array([(p.x * aw, p.y * ah) for p in pts], np.float32)
+        if mirrored:
+            f = dict(f, x=W - f["x"], angle=-f["angle"], turn_eyes=-f["turn_eyes"], turn_nose=-f["turn_nose"])
+            lp = [(W - x, y) for x, y in lp]
+            xy[:, 0] = aw - xy[:, 0]
+        x0, y0 = xy.min(0) * sx
+        x1, y1 = xy.max(0) * sx
+        return {"face": f, "lips": lp, "sig": ppl.signature(img, xy),
+                "box": [round(float(x0)), round(float(y0)), round(float(x1)), round(float(y1))]}
+
+    cands, thumbs = [], []
+    prev_count = 0
     with vision.FaceLandmarker.create_from_options(options(vision.RunningMode.VIDEO)) as lm, \
             vision.FaceLandmarker.create_from_options(options(vision.RunningMode.IMAGE)) as still:
         for i, img in enumerate(media.read_frames(src, aw, ah, fps, n / fps, loop=loop)):
@@ -133,32 +154,56 @@ def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progr
             thumbs.append(_thumb(img))
             res = lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=img),
                                       int(round(i * 1000 / fps)))
-            mirrored = False
-            if not res.face_landmarks:
+            found = [cand(pts, img, False) for pts in (res.face_landmarks or [])]
+            if len(found) < max(1, prev_count):
                 # MediaPipe often finds a profile facing one way but not the other: try the mirror image
                 flip = np.ascontiguousarray(img[:, ::-1])
-                res = still.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=flip))
-                mirrored = bool(res.face_landmarks)
-            if not res.face_landmarks:
-                frames.append(None)
-                lips.append(None)
-            else:
-                pts = res.face_landmarks[0]
-                f = _face_frame(pts, W, H)
-                lp = [(pts[k].x * W, pts[k].y * H) for k in LIPS_OUTER]
-                if mirrored:
-                    f = dict(f, x=W - f["x"], angle=-f["angle"], turn_eyes=-f["turn_eyes"], turn_nose=-f["turn_nose"])
-                    lp = [(W - x, y) for x, y in lp]
-                frames.append(f)
-                lips.append(lp)
+                res2 = still.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=flip))
+                for pts in (res2.face_landmarks or []):
+                    c = cand(pts, img, True)
+                    if all(math.hypot(c["face"]["x"] - o["face"]["x"], c["face"]["y"] - o["face"]["y"])
+                           > 0.5 * max(1.0, o["face"]["span"]) for o in found):
+                        found.append(c)
+            prev_count = len(found)
+            cands.append(found)
             if progress:
                 progress(i + 1, n)
-    cuts = sorted(set(find_cuts(thumbs)) | set(face_jumps(frames)))
-    cuts = [c for i, c in enumerate(cuts) if i == 0 or c - cuts[i - 1] > 3]
+    cuts = find_cuts(thumbs)
+    tracks = ppl.link(cands, cuts, fps)
+    groups = ppl.group(tracks, fps)
+    return groups, cuts, len(cands)
+
+
+def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progress=None,
+               person: int | None = None, pick: tuple | None = None) -> dict:
+    """Follow one person's face. person = number from `openlipsync people` (1 = most
+    screen time, the default); pick = (x px, y px, seconds): the face nearest that spot."""
+    from . import people as ppl
+    groups, cuts, m = detect_people(src, W, H, fps, n, loop, progress)
+    info = ppl.summary(groups, fps, W, H)
+    if not groups:
+        return {"mode": "face", "fps": fps, "width": W, "height": H, "found": 0, "cuts": cuts,
+                "frames": [{"hidden": True, "lost": True, "cut": False}] * m, "lips": [None] * m,
+                "people": [], "person": None}
+    if pick is not None:
+        k = ppl.pick(groups, pick[0], pick[1], int(round(pick[2] * fps)), fps)
+    elif person is not None:
+        if not 1 <= person <= len(groups):
+            raise SystemExit(f"--person {person}: only {len(groups)} people found (run `openlipsync people` to see them)")
+        k = person - 1
+    else:
+        k = 0
+    per = ppl.person_frames(groups[k], m)
+    frames = [c["face"] if c else None for c in per]
+    lips = [c["lips"] if c else None for c in per]
+    # a face that jumps in place, size or turn is a cut too (two angles of the
+    # same person can look alike to find_cuts)
+    cuts = sorted(set(cuts) | set(face_jumps(frames)))
+    cuts = [c for j, c in enumerate(cuts) if j == 0 or c - cuts[j - 1] > 3]
     found = sum(f is not None for f in frames)
     filled, lips = _fill_and_smooth(frames, fps, cuts, lips)
     return {"mode": "face", "fps": fps, "width": W, "height": H, "found": found, "cuts": cuts,
-            "frames": filled, "lips": lips}
+            "frames": filled, "lips": lips, "people": info, "person": k + 1}
 
 
 def _face_frame(pts, W: int, H: int) -> dict:
@@ -183,46 +228,228 @@ def _face_frame(pts, W: int, H: int) -> dict:
 
 # ---------------------------------------------------------------- point
 
+POINT_PATCH = 2.4      # the remembered look of the subject is this many mouth-widths across
+POINT_MATCH = 0.5      # how alike (0-1) a spot must look to count as the subject
+POINT_FIND = 0.62      # ... to find it again after a cut or after losing it
+MAX_LOOKS = 6          # remembered looks (the start, plus new angles as it turns)
+
+
+class _Follower:
+    """Follows one spot through grayscale frames: optical flow from frame to frame
+    for the motion, and matching against remembered looks of the subject so the
+    position and size never drift, plus a whole-frame search after a cut or when
+    it has been lost."""
+
+    def __init__(self, grays, cuts, width_px, fps):
+        self.g, self.cuts, self.fps = grays, set(cuts), fps
+        self.base = float(np.clip(POINT_PATCH * width_px, 32, 240))
+        self.looks = []          # (patch, scale at capture, rot at capture)
+
+    # -- remembered looks
+    def remember(self, i, cx, cy, scale, rot):
+        cv2 = _need("cv2")
+        size = int(round(self.base * scale)) | 1
+        if size < 15:
+            return
+        patch = cv2.getRectSubPix(self.g[i], (size, size), (float(cx), float(cy)))
+        self.looks.append((patch, scale, rot))
+        if len(self.looks) > MAX_LOOKS:
+            del self.looks[1]    # always keep the first look
+
+    def _template(self, look, scale, rot, shrink=1.0):
+        cv2 = _need("cv2")
+        patch, s0, r0 = look
+        f = scale / s0 * shrink
+        out = max(9, int(round(patch.shape[0] * f)) | 1)
+        c = patch.shape[0] / 2
+        m = cv2.getRotationMatrix2D((c, c), -(rot - r0), f)
+        m[0, 2] += out / 2 - c
+        m[1, 2] += out / 2 - c
+        t = cv2.warpAffine(patch, m, (out, out), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        mask = np.zeros((out, out), np.uint8)
+        cv2.circle(mask, (out // 2, out // 2), int(out * 0.46), 255, -1)
+        return t, mask
+
+    def match_near(self, i, cx, cy, scale, rot, radius):
+        """Best (score, x, y, scale) for any remembered look near (cx, cy)."""
+        cv2 = _need("cv2")
+        img = self.g[i]
+        size = self.base * scale
+        shrink = min(1.0, 56.0 / max(1.0, size))
+        best = (-1.0, cx, cy, scale)
+        looks = [self.looks[0]] + self.looks[-2:] if len(self.looks) > 2 else self.looks
+        for look in looks:
+            for ds in (0.94, 1.0, 1.06):
+                t, mask = self._template(look, scale * ds, rot, shrink)
+                half = t.shape[0] / 2 / shrink
+                r = radius + half
+                x0, y0 = int(max(0, cx - r)), int(max(0, cy - r))
+                x1, y1 = int(min(img.shape[1], cx + r)), int(min(img.shape[0], cy + r))
+                if x1 - x0 < 2 * half + 2 or y1 - y0 < 2 * half + 2:
+                    continue
+                win = img[y0:y1, x0:x1]
+                if shrink < 1:
+                    win = cv2.resize(win, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+                if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]:
+                    continue
+                res = cv2.matchTemplate(win, t, cv2.TM_CCOEFF_NORMED, mask=mask)
+                res = np.nan_to_num(res, nan=-1.0, posinf=-1.0, neginf=-1.0)
+                _, score, _, loc = cv2.minMaxLoc(res)
+                if score > best[0]:
+                    bx = x0 + (loc[0] + t.shape[1] / 2) / shrink
+                    by = y0 + (loc[1] + t.shape[0] / 2) / shrink
+                    best = (float(score), bx, by, scale * ds)
+        return best
+
+    def search(self, i, scale, rot):
+        """Look for the subject anywhere in frame i, at a range of sizes."""
+        cv2 = _need("cv2")
+        img = self.g[i]
+        best = (-1.0, 0.0, 0.0, scale, rot)
+        for look in self.looks:
+            for rel in (0.5, 0.62, 0.77, 0.9, 1.0, 1.12, 1.3, 1.6, 2.0):
+              for rr in ((rot, look[2]) if abs(rot - look[2]) > 3 else (rot,)):
+                sc = scale * rel
+                size = self.base * sc
+                shrink = min(1.0, 40.0 / max(1.0, size))
+                t, mask = self._template(look, sc, rr, shrink)
+                small = cv2.resize(img, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA) if shrink < 1 else img
+                if small.shape[0] < t.shape[0] or small.shape[1] < t.shape[1]:
+                    continue
+                res = np.nan_to_num(cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED, mask=mask), nan=-1.0)
+                _, score, _, loc = cv2.minMaxLoc(res)
+                if score > best[0]:
+                    best = (float(score), (loc[0] + t.shape[1] / 2) / shrink, (loc[1] + t.shape[0] / 2) / shrink, sc, rr)
+        if best[0] < POINT_FIND - 0.07:
+            return None
+        # refine at full detail around the rough hit
+        fine = self.match_near(i, best[1], best[2], best[3], best[4], radius=self.base * best[3] * 0.25)
+        return (fine[0], fine[1], fine[2], fine[3], best[4]) if fine[0] >= POINT_FIND else None
+
+    def features(self, i, cx, cy, scale):
+        cv2 = _need("cv2")
+        mask = np.zeros_like(self.g[i])
+        cv2.circle(mask, (int(cx), int(cy)), max(6, int(self.base * scale * 0.5)), 255, -1)
+        found = cv2.goodFeaturesToTrack(self.g[i], 80, 0.01, 4, mask=mask)
+        return found.astype(np.float32) if found is not None else None
+
+    def run(self, start, step, state):
+        """Follow from frame `start` (where state is known) in direction step (+1/-1).
+        Returns {frame: (x, y, scale, rot) or None if lost}."""
+        cv2 = _need("cv2")
+        cx, cy, scale, rot = state
+        pts = self.features(start, cx, cy, scale)
+        out = {}
+        lost, bad, since_look = False, 0, 0
+        i = start
+        while 0 <= i + step < len(self.g):
+            j = i + step
+            cut = (j in self.cuts) if step > 0 else (i in self.cuts)
+            if cut:
+                pts, lost = None, True
+            score = -1.0
+            if not lost:
+                inliers = 0
+                before = (cx, cy, scale)
+                had = len(pts) if pts is not None else 0
+                if pts is not None and len(pts) >= 6:
+                    nxt, st, _ = cv2.calcOpticalFlowPyrLK(self.g[i], self.g[j], pts, None, winSize=(21, 21), maxLevel=3)
+                    ok = st[:, 0] == 1
+                    good_old, good_new = pts[ok], nxt[ok]
+                    pts = None
+                    if len(good_new) >= 6:
+                        m, inl = cv2.estimateAffinePartial2D(good_old, good_new, method=cv2.RANSAC,
+                                                             ransacReprojThreshold=2.0)
+                        if m is not None:
+                            a, b = m[0, 0], m[1, 0]
+                            cx, cy = m @ np.array([cx, cy, 1.0])
+                            scale *= math.hypot(a, b)
+                            rot += math.degrees(math.atan2(b, a))
+                            keep = inl[:, 0] == 1 if inl is not None else np.ones(len(good_new), bool)
+                            inliers = int(keep.sum())
+                            pts = good_new[keep].reshape(-1, 1, 2)
+                score, mx, my, msc = self.match_near(j, cx, cy, scale, rot, radius=max(6.0, self.base * scale * 0.2))
+                size = self.base * before[2]
+                jumped = (math.hypot(cx - before[0], cy - before[1]) > 0.5 * size
+                          or abs(math.log(max(1e-3, scale / before[2]))) > 0.12
+                          or (had >= 12 and inliers < 0.4 * had))
+                # a cut find_cuts missed (same subject, new framing), or locked onto the wrong spot:
+                # look over the whole frame and move there if it's clearly a better match
+                if jumped or score < POINT_MATCH or (j - start) % max(1, int(self.fps // 2)) == 0:
+                    hit = self.search(j, scale, rot)
+                    if hit and hit[0] > score + (0.0 if jumped else 0.08) and \
+                            math.hypot(hit[1] - mx, hit[2] - my) > 0.15 * size:
+                        score, cx, cy, scale, rot = hit
+                        mx, my, msc = cx, cy, scale
+                        pts = None
+                        inliers = 6
+                if score >= POINT_MATCH:
+                    # pull the flow estimate onto the remembered look: no slow drift in place or size
+                    w = 0.5 if inliers >= 6 else 0.9
+                    cx += w * (mx - cx)
+                    cy += w * (my - cy)
+                    scale += 0.35 * (msc - scale)
+                if inliers < 6 and score < POINT_MATCH:
+                    bad += 1
+                else:
+                    bad = 0
+                if bad > max(2, int(0.3 * self.fps)):
+                    lost = True
+                elif pts is None or len(pts) < 20:
+                    pts = self.features(j, cx, cy, scale)
+                since_look += 1
+                if (not lost and inliers >= 15 and POINT_MATCH <= score < 0.8
+                        and since_look > self.fps and len(self.looks) <= MAX_LOOKS):
+                    self.remember(j, cx, cy, scale, rot)
+                    since_look = 0
+            if lost and (cut or abs(j - start) % 3 == 0):
+                hit = self.search(j, scale, rot)
+                if hit:
+                    _, cx, cy, scale, rot = hit
+                    pts = self.features(j, cx, cy, scale)
+                    lost, bad = False, 0
+            out[j] = None if lost else (cx, cy, scale, rot)
+            i = j
+        return out
+
+
 def track_point(src, W: int, H: int, fps: float, n: int, x: float, y: float, width: float,
-                loop: bool = True, progress=None) -> dict:
+                loop: bool = True, progress=None, at: float = 0.0) -> dict:
+    """Follow the spot (x, y) px, seen at `at` seconds, forwards and backwards
+    through the whole video. The mouth is hidden while the subject is out of shot."""
     cv2 = _need("cv2")
     aw, ah = _analysis_size(W, H)
     s = aw / W
-    cx, cy, scale, rot = x * s, y * s, 1.0, 0.0
-    box = max(24.0, width * s * 0.9)
-    prev, pts = None, None
-    frames = []
+    grays, thumbs = [], []
     for i, img in enumerate(media.read_frames(src, aw, ah, fps, n / fps, loop=loop)):
         if i >= n:
             break
-        gray = cv2.cvtColor(img, cv2.COLOR_RGB2GRAY)
-        if prev is not None and pts is not None and len(pts) >= 6:
-            nxt, st, _ = cv2.calcOpticalFlowPyrLK(prev, gray, pts, None, winSize=(21, 21), maxLevel=3)
-            good_old, good_new = pts[st[:, 0] == 1], nxt[st[:, 0] == 1]
-            if len(good_new) >= 6:
-                m, inl = cv2.estimateAffinePartial2D(good_old, good_new, method=cv2.RANSAC,
-                                                     ransacReprojThreshold=2.0)
-                if m is not None:
-                    a, b = m[0, 0], m[1, 0]
-                    ds, dr = math.hypot(a, b), math.degrees(math.atan2(b, a))
-                    cx, cy = m @ np.array([cx, cy, 1.0])
-                    scale *= ds
-                    rot += dr
-                    pts = good_new[inl[:, 0] == 1].reshape(-1, 1, 2) if inl is not None else good_new.reshape(-1, 1, 2)
-        if pts is None or len(pts) < 20:
-            r = box * scale
-            mask = np.zeros_like(gray)
-            cv2.circle(mask, (int(cx), int(cy)), int(r), 255, -1)
-            found = cv2.goodFeaturesToTrack(gray, 80, 0.01, 4, mask=mask)
-            pts = found.astype(np.float32) if found is not None else None
-        prev = gray
-        frames.append({"x": cx / s, "y": cy / s, "width": width * scale, "angle": rot, "turn": 0.0})
+        grays.append(cv2.cvtColor(img, cv2.COLOR_RGB2GRAY))
+        thumbs.append(_thumb(img))
         if progress:
             progress(i + 1, n)
-    while len(frames) < n:
-        frames.append(dict(frames[-1]) if frames else {"x": x, "y": y, "width": width, "angle": 0.0, "turn": 0.0})
-    return {"mode": "point", "fps": fps, "width": W, "height": H, "found": n,
-            "frames": _smooth(frames, {"x": 1.0, "y": 1.0, "width": 2.0, "angle": 2.0}), "cuts": []}
+    m = len(grays)
+    if m == 0:
+        raise SystemExit("could not read any frames to track")
+    cuts = find_cuts(thumbs)
+    k0 = int(min(m - 1, max(0, round(at * fps))))
+    fol = _Follower(grays, cuts, width * s, fps)
+    state = (x * s, y * s, 1.0, 0.0)
+    fol.remember(k0, *state)
+    track = {k0: state}
+    track.update(fol.run(k0, +1, state))
+    track.update(fol.run(k0, -1, state))
+    frames = []
+    for i in range(m):
+        t = track.get(i)
+        frames.append(None if t is None else
+                      {"x": t[0] / s, "y": t[1] / s, "width": width * t[2], "angle": t[3], "turn": 0.0})
+    sc = fps / 30
+    filled, _ = _fill_and_smooth(frames, fps, cuts, sigmas={"x": 1.0 * sc, "y": 1.0 * sc, "width": 4.0 * sc,
+                                                              "angle": 2.5 * sc, "turn": 0.5})
+    found = sum(f is not None for f in frames)
+    return {"mode": "point", "fps": fps, "width": W, "height": H, "found": found, "frames": filled,
+            "cuts": cuts, "start": k0}
 
 
 # ---------------------------------------------------------------- clean-up
@@ -246,7 +473,12 @@ def _smooth(frames: list[dict], sigmas: dict) -> list[dict]:
     return out
 
 
-def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, lips: list | None = None):
+GAP_FILL_S = 1.5   # a face lost for up to this long mid-shot is filled in; longer, the mouth is hidden
+GRACE_S = 0.3      # ... except this close to where it was last seen (and at the start/end of a shot)
+
+
+def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, lips: list | None = None,
+                     sigmas: dict | None = None):
     """Per shot (cuts split the video into shots, and nothing is blended across a
     cut): fill frames where the face was lost (linear between neighbours, held at
     the shot's ends), then smooth out landmark jitter. A shot with no face at all
@@ -258,8 +490,8 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
     out: list[dict] = []
     out_lips: list = [None] * n
     scale = fps / 30
-    sig = {"x": 0.6 * scale, "y": 0.6 * scale, "span": 2.5 * scale, "angle": 1.5 * scale,
-           "turn_eyes": 2.0 * scale, "turn_nose": 2.0 * scale}
+    sig = sigmas or {"x": 0.6 * scale, "y": 0.6 * scale, "span": 2.5 * scale, "angle": 1.5 * scale,
+                     "turn_eyes": 2.0 * scale, "turn_nose": 2.0 * scale}
     for a, b in zip(bounds, bounds[1:]):
         seg = frames[a:b]
         idx = [i for i, f in enumerate(seg) if f is not None]
@@ -273,11 +505,13 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
         hard = min(1.0, max(0.0, (side - 35) / 30))
         ssig = dict(sig)
         for k2, extra in (("x", 2.4), ("y", 2.4), ("angle", 3.0), ("span", 1.5)):
-            ssig[k2] = sig[k2] + extra * hard * scale
+            if k2 in ssig:
+                ssig[k2] = sig[k2] + extra * hard * scale
         part = _smooth(part, ssig)
+        away = _away(idx, b - a, fps)
         for i, f in enumerate(part):
             f["lost"] = seg[i] is None
-            f["hidden"] = False
+            f["hidden"] = away[i]
             f["cut"] = i == 0 and a > 0
         out += part
         if lips is not None:
@@ -303,8 +537,29 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
                 gx = cx[:, None] + (lu * cos - lv * sin) * sz[:, None]
                 gy = cy[:, None] + (lu * sin + lv * cos) * sz[:, None]
                 for i in range(b - a):
-                    out_lips[a + i] = np.stack([gx[i], gy[i]], 1).tolist()
+                    if not part[i]["hidden"]:
+                        out_lips[a + i] = np.stack([gx[i], gy[i]], 1).tolist()
     return out, out_lips
+
+
+def _away(idx: list[int], n: int, fps: float) -> list[bool]:
+    """Frames where the subject is gone (left the frame, hidden behind something)
+    for longer than a blink: no mouth there. Short losses are filled in."""
+    out = [False] * n
+    grace = max(1, int(round(GRACE_S * fps)))
+    longest = max(1, int(round(GAP_FILL_S * fps)))
+    marks = [-10 ** 9] + idx + [10 ** 9]
+    for p, q in zip(marks, marks[1:]):
+        lo, hi = max(0, p + 1), min(n, q)
+        if hi <= lo:
+            continue
+        interior = p >= 0 and q < n
+        if interior and hi - lo <= longest:
+            continue
+        for j in range(lo, hi):
+            if (p < 0 or j - p > grace) and (q >= n or q - j > grace):
+                out[j] = True
+    return out
 
 
 # ---------------------------------------------------------------- track -> placement
