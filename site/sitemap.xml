@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">
+  <url>
+    <loc>https://openlipsync.com/</loc>
+    <lastmod>2026-12-01</lastmod>
+    <video:video>
+      <video:thumbnail_loc>https://openlipsync.com/media/head-turns.jpg</video:thumbnail_loc>
+      <video:title>Open Lip Sync demo: a cartoon mouth following head turns</video:title>
+      <video:description>Open Lip Sync draws a talking cartoon mouth on a man as he turns from front to side profile, hiding his real lips.</video:description>
+      <video:content_loc>https://openlipsync.com/media/head-turns.mp4</video:content_loc>
+      <video:duration>16</video:duration>
+    </video:video>
+  </url>
+</urlset>

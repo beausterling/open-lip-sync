@@ -12,3 +12,5 @@ out/
 .DS_Store
 !examples/*.mp4
 .fast/
+!site/media/*.mp4
+site/.vercel
