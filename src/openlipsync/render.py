@@ -339,8 +339,8 @@ def grid_frame(frame: np.ndarray) -> Image.Image:
 
 def _frame_at(path, W: int, H: int, t: float) -> np.ndarray:
     import subprocess
-    cmd = ["ffmpeg", "-v", "error"] + ([] if t <= 0 else ["-ss", f"{t:.3f}"]) + [
-        "-i", str(path), "-frames:v", "1", "-vf", f"scale={W}:{H}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+    cmd = ["ffmpeg", "-v", "error", "-i", str(path)] + ([] if t <= 0 else ["-ss", f"{t:.3f}"]) + [
+        "-frames:v", "1", "-vf", f"scale={W}:{H}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
     buf = subprocess.run(cmd, capture_output=True).stdout
     if len(buf) < W * H * 3:
         return np.zeros((H, W, 3), np.uint8)

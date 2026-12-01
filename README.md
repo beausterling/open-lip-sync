@@ -53,6 +53,8 @@ openlipsync sync talking-head.mp4 new-voice.mp3 -o out.mp4
 openlipsync frame pet.mp4 --at 4               # writes a frame with a 0.1 grid, to read x/y off
 openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --at 4 --mouth-width 0.13 -o out.mp4
 
+# (an animal's mouth: --y low on the muzzle, between the nose and the chin, and --mouth-width as wide as the muzzle)
+
 # fixed placement, nothing tracked (good for stills)
 openlipsync sync drawing.png voice.mp3 --x 0.5 --y 0.66 --mouth-width 0.3 -o out.mp4
 

@@ -206,10 +206,10 @@ def cmd_library(args) -> None:
 def cmd_frame(args) -> None:
     info = media.probe(args.video)
     W, H = info["width"], info["height"]
-    frame = next(media.read_frames(args.video, W, H, 1.0, args.at + 1, loop=False), None)
-    if args.at > 0:
-        for f in media.read_frames(args.video, W, H, 1.0, args.at + 1, loop=False):
-            frame = f
+    from .render import _frame_at
+    # the exact moment --at refers to (sync counts time the same way)
+    frame = _frame_at(args.video, W, H, args.at) if not media.is_image(args.video) else \
+        next(media.read_frames(args.video, W, H, 1.0, 1.0, loop=False))
     grid_frame(frame).save(args.output)
     print(f"openlipsync: wrote {args.output} ({W}x{H}). Read --x/--y off the grid.", file=sys.stderr)
 
