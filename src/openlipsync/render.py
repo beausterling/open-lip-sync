@@ -229,17 +229,21 @@ class MouthCover:
         # and pixels that already are background are left alone.
         bg = bgness = None
         if abs(turn) > 25:
-            far = max(lip_w, lip_h) * 1.5 + w * 0.5 + 4 * feather
-            fc = (x0 + w / 2 + ax[0] * sgn * far, y0 + h / 2 + ax[1] * sgn * far)
-            if w / 2 < fc[0] < W - w / 2 and h / 2 < fc[1] < H - h / 2:
+            # near the frame edge there may be little room in front: step closer, clamped
+            # to the frame, until a plain patch is found
+            for k in (1.0, 0.8, 0.6, 0.45):
+                far = (max(lip_w, lip_h) * 1.5 + w * 0.5 + 4 * feather) * k
+                fc = (x0 + w / 2 + ax[0] * sgn * far, y0 + h / 2 + ax[1] * sgn * far)
+                fc = (min(max(fc[0], w / 2 + 1), W - w / 2 - 1), min(max(fc[1], h / 2 + 1), H - h / 2 - 1))
                 patch = cv2.getRectSubPix(frame, (w, h), fc).astype(np.float32)
                 med = np.median(patch.reshape(-1, 3), 0)
                 off = np.abs(patch - med).sum(-1)
-                if np.median(off) < 12:                   # a plain backdrop, not more of the scene
+                if np.median(off) < 12 and np.mean(off > 30) < 0.25:   # a plain backdrop
                     patch[off > 30] = med
                     bg = cv2.GaussianBlur(patch, (0, 0), max(2.0, 0.5 * h))
                     bgness = np.exp(-(np.abs(roi - bg).sum(-1) / 36.0) ** 2)
                     bgness = cv2.GaussianBlur(bgness, (0, 0), 1.0)[..., None]
+                    break
         if side_on > 0:
             # side on: redraw the profile without lips. A straight face line runs down the
             # face's "down" axis, set back a little from the lips' front edge. In front of it is
@@ -253,9 +257,12 @@ class MouthCover:
             if bg is None:
                 bg = cv2.inpaint(crop, ((hb | (d <= 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
                 bg = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), max(1.0, 0.3 * lip_h))
-            sk = cv2.inpaint(crop, ((hb | (d > 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+            # skin is filled only from skin: not from background, even the bit of backdrop
+            # that shows behind the face line above or below lips that stick out a lot
+            notskin = (bgness[..., 0] > 0.4) if bgness is not None else np.zeros_like(hb)
+            sk = cv2.inpaint(crop, ((hb | (d > 0) | notskin) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
             sk = cv2.GaussianBlur(sk.astype(np.float32), (0, 0), max(1.5, 0.35 * lip_h))
-            back = lip_w * 0.9 + 3 * feather
+            back = lip_w * 1.5 + 4 * feather      # clear of the lip crease too
             bc = (x0 + w / 2 - ax[0] * sgn * back, y0 + h / 2 - ax[1] * sgn * back)
             skin_mask = (hb & (d <= feather)).astype(np.uint8) * 255
             bx, by, bw, bh = cv2.boundingRect(skin_mask)
@@ -263,7 +270,8 @@ class MouthCover:
                     and bx > 0 and by > 0 and bx + bw < w and by + bh < h):
                 # the clone's edge on the front side would be lips: give it filled-in skin instead
                 dest = np.ascontiguousarray(frame[y0:y1, x0:x1]).copy()
-                dest[hb & (d > feather)] = np.clip(sk[hb & (d > feather)], 0, 255).astype(np.uint8)
+                ahead = (d > feather) | notskin
+                dest[ahead] = np.clip(sk[ahead], 0, 255).astype(np.uint8)
                 src = cv2.getRectSubPix(frame, (w, h), bc)
                 try:
                     sk = cv2.seamlessClone(src, dest, skin_mask, (bx + bw // 2, by + bh // 2),
