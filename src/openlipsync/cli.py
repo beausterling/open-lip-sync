@@ -92,9 +92,6 @@ def cmd_sync(args) -> None:
                       args.mouth_width if args.mouth_width is not None else 0.2, args.angle, args.keys, args.turn)
     style = _style(args)
     cover = bool(raw and raw["mode"] == "face" and not args.no_cover)
-    if cover and not raw.get("cover"):  # track files saved before ovals existed
-        from .track import cover_ovals
-        raw["cover"] = cover_ovals(raw["frames"], raw["lips"], raw.get("cuts", []), raw["fps"])
     coverer = MouthCover()
     cut_set = set(raw.get("cuts", [])) if raw else set()
     print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}, "
@@ -112,9 +109,9 @@ def cmd_sync(args) -> None:
         p = tracked[i] if tracked else place.at(i / fps)
         if i in cut_set:
             coverer.reset()
-        if cover and i < len(raw["cover"]) and raw["cover"][i]:
-            frame = coverer.apply(frame, raw["cover"][i], p.turn if p else 0.0)
-        if p is None:  # a shot with no face in it: no mouth
+        if cover and i < len(raw["lips"]) and raw["lips"][i]:
+            frame = coverer.apply(frame, raw["lips"][i], p.turn if p else 0.0, p.angle if p else 0.0)
+        if p is None or args.cover_only:  # no face in this shot (or only checking the cover): no mouth
             writer.write(frame)
             _progress(i + 1, n, t0)
             continue
@@ -234,6 +231,7 @@ def main(argv=None) -> None:
     p.add_argument("--save-track", help="write the tracking data to this JSON")
     p.add_argument("--track-file", help="reuse tracking data from --save-track instead of tracking again")
     p.add_argument("--debug", action="store_true", help="draw the tracked point, turn and size on the video")
+    p.add_argument("--cover-only", action="store_true", help="render only the lip cover, no cartoon mouth (to check it)")
     p.add_argument("--x", type=float, help="mouth centre x (0-1 = fraction of width, >1 = pixels)")
     p.add_argument("--y", type=float, help="mouth centre y (0-1 = fraction of height, >1 = pixels)")
     p.add_argument("--mouth-width", type=float, help="mouth size (fraction of frame width, or pixels); default 0.2")

@@ -160,92 +160,131 @@ class SpritePack:
 
 
 class MouthCover:
-    """Hides the real lips under a soft-edged oval of skin that glides with the face.
+    """Hides the person's real lips, following their actual outline.
 
-    The oval comes from the smoothed track (see track.cover_ovals), so its motion
-    is smooth to begin with. Inside it, the colour and light come from filling the
-    area in from its surroundings, and the skin texture (stubble, pores) comes from
-    a nearby patch under the lip / toward the near cheek, sampled at sub-pixel
-    positions so it never steps a whole pixel. Each frame's fill is blended with the
-    previous one, moved along with the face, so the inside doesn't flicker. The
-    edge is feathered wide. Side on, the lips stick out into the background, so the
-    oval reaches further forward and the texture fades out (it's filled from
-    background and cheek only)."""
+    The mask is the real lip outline from face tracking (pinned to the face and
+    smoothed over time in track.py), grown a little past the lips and the corners
+    where they meet, with a feathered edge. It has nothing to do with the cartoon
+    mouth drawn on top.
 
-    def __init__(self, keep: float = 0.45):
-        self.keep = keep          # share of the previous frame's fill that carries over
+    Facing the camera, it's filled with the person's own skin from just under the
+    lower lip, sampled at sub-pixel positions and colour-matched to the skin around
+    the mouth, so stubble and grain carry through. Side on, the lips stick out into
+    the background, so the mask reaches forward a little and is filled in from its
+    surroundings instead (background in front, cheek behind). Each frame's fill is
+    blended with the previous one, moved along with the lips, so it doesn't flicker."""
+
+    def __init__(self, keep: float = 0.4):
+        self.keep = keep
         self.reset()
 
     def reset(self) -> None:
         self.prev = None          # (fill, x0, y0, cx, cy)
 
-    def apply(self, frame: np.ndarray, oval: dict, turn: float = 0.0) -> np.ndarray:
+    def apply(self, frame: np.ndarray, lips: list, turn: float = 0.0, angle: float = 0.0) -> np.ndarray:
         import cv2
+        pts = np.array(lips, np.float32)
+        if len(pts) < 12:
+            return frame
         side_on = min(1.0, max(0.0, (abs(turn) - 45) / 35))
-        rx = oval["rx"] * (1.3 + 0.5 * side_on)
-        ry = oval["ry"] * (1.35 + 0.4 * side_on) + oval["rx"] * 0.08
-        ang = oval["angle"]
-        cx = oval["cx"] + (math.copysign(1, turn) * side_on * 0.3 * oval["rx"] if turn else 0.0)
-        cy = oval["cy"]
-        feather = max(2.0, 0.35 * min(rx, ry))
+        # side on, the outline folds over itself: its outer hull has no folds
+        hull = cv2.convexHull(pts).reshape(-1, 2).astype(np.float32) if side_on > 0 else pts
+        a = math.radians(angle)
+        ax = np.array([math.cos(a), math.sin(a)], np.float32)       # along the mouth
+        pp = np.array([-math.sin(a), math.cos(a)], np.float32)      # the face's "down"
+        c = (hull.max(0) + hull.min(0)) / 2
+        rel = hull - c
+        u, v = rel @ ax, rel @ pp
+        lip_w = float(np.ptp(u)) + 1e-6
+        lip_h = float(np.ptp(v)) + 1e-6
+        grow_u = np.full(len(hull), 1.12)          # a little past the corners
+        if side_on > 0:
+            front = u * math.copysign(1, turn) > 0
+            grow_u[front] = 1.12 + 0.4 * side_on   # side on, just past the lips' front edge
+        out = c + np.outer(u * grow_u, ax) + np.outer(v * (1.08 - 0.06 * side_on), pp)
+        feather = max(1.5, 0.16 * min(lip_h, 0.4 * lip_w))
         H, W = frame.shape[:2]
-        reach = max(rx, ry) + 3 * feather
-        x0, y0 = int(math.floor(cx - reach)), int(math.floor(cy - reach))
-        x1, y1 = int(math.ceil(cx + reach)), int(math.ceil(cy + reach))
-        if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or rx < 3 or ry < 2:
+        x0, y0 = np.floor(out.min(0) - 4 * feather).astype(int)
+        x1, y1 = np.ceil(out.max(0) + 4 * feather).astype(int)
+        if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or lip_w < 4:
             self.reset()
             return frame
         w, h = x1 - x0, y1 - y0
-        S = 16  # sub-pixel drawing: cv2 shift of 4 bits
-
-        def oval_mask(ax_x, ax_y):
-            m = np.zeros((h, w), np.uint8)
-            cv2.ellipse(m, (int(round((cx - x0) * S)), int(round((cy - y0) * S))),
-                        (int(round(ax_x * S)), int(round(ax_y * S))), ang, 0, 360, 255, -1,
-                        lineType=cv2.LINE_AA, shift=4)
-            return m
-
-        alpha = cv2.GaussianBlur(oval_mask(rx, ry), (0, 0), feather).astype(np.float32)[..., None] / 255.0
-        hard = (oval_mask(rx + 1.5 * feather, ry + 1.5 * feather) > 0).astype(np.uint8) * 255
+        local = np.round((out - [x0, y0]) * 16).astype(np.int32)   # sub-pixel drawing
+        core = np.zeros((h, w), np.uint8)
+        cv2.fillPoly(core, [local], 255, lineType=cv2.LINE_AA, shift=4)
+        # fully solid over the lips; the soft fade happens outside them
+        k = int(round(feather * 1.2)) * 2 + 1
+        solid = cv2.dilate(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+        alpha = cv2.GaussianBlur(solid, (0, 0), feather * 0.7).astype(np.float32) / 255.0
+        alpha = np.maximum(alpha, core.astype(np.float32) / 255.0)[..., None]
+        hard = (cv2.dilate(core, np.ones((3, 3), np.uint8), iterations=int(2 * feather) + 1) > 0).astype(np.uint8) * 255
         roi = frame[y0:y1, x0:x1].astype(np.float32)
+        lc = (pts.max(0) + pts.min(0)) / 2
 
         fill = None
         if side_on > 0:
-            # side on: fill in from the surroundings (background in front, cheek behind)
-            base = cv2.inpaint(np.ascontiguousarray(frame[y0:y1, x0:x1]), hard, 5, cv2.INPAINT_TELEA)
-            fill = cv2.GaussianBlur(base.astype(np.float32), (0, 0), max(1.0, 0.18 * ry))
+            # side on: redraw the profile without lips. A straight face line runs down the
+            # face's "down" axis, set back a little from the lips' front edge. In front of it
+            # is background, filled only from the background; behind it is skin, filled only
+            # from the skin, with the cheek's stubble laid over it.
+            sgn = math.copysign(1, turn)
+            f = (pts @ ax).max() if sgn > 0 else (pts @ ax).min()
+            line = f - sgn * 0.22 * lip_w
+            yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
+            d = ((xx * ax[0] + yy * ax[1]) - line) * sgn          # > 0 is in front of the face
+            crop = np.ascontiguousarray(frame[y0:y1, x0:x1])
+            hb = hard > 0
+            bg = cv2.inpaint(crop, ((hb | (d <= 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+            bg = cv2.GaussianBlur(bg.astype(np.float32), (0, 0), max(1.0, 0.3 * lip_h))
+            sk = cv2.inpaint(crop, ((hb | (d > 0)) * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+            low = max(1.5, 0.35 * lip_h)
+            sk = cv2.GaussianBlur(sk.astype(np.float32), (0, 0), low)
+            back = lip_w * 0.9 + 3 * feather
+            bc = (x0 + w / 2 - ax[0] * sgn * back, y0 + h / 2 - ax[1] * sgn * back)
+            if w / 2 < bc[0] < W - w / 2 and h / 2 < bc[1] < H - h / 2:
+                src = cv2.getRectSubPix(frame, (w, h), bc).astype(np.float32)
+                src_low = cv2.GaussianBlur(src, (0, 0), low)
+                like = np.exp(-(np.abs(src_low - sk).sum(-1) / 90.0) ** 2)
+                like = cv2.GaussianBlur(like, (0, 0), 2)[..., None]
+                sk = sk + (src - src_low) * like
+            m = np.clip(d / max(1.0, feather * 0.8) * 0.5 + 0.5, 0, 1)[..., None]
+            fill = bg * m + sk * (1 - m)
         if side_on < 1:
-            # facing the camera: the person's own skin from under the lip / toward the near cheek,
-            # shifted in colour to match the skin around the mouth (background pixels ignored)
+            # facing the camera: the skin just under the lower lip (along the face's own "down",
+            # nudged toward the near cheek when turned), sampled at a sub-pixel position that moves
+            # with the lips, Poisson-blended in so its colour and light match the edges of the
+            # mask while its stubble and grain stay
             lean = math.sin(math.radians(max(-80.0, min(80.0, turn))))
-            src_c = (cx - lean * oval["rx"] * 1.1 + (w / 2 - (cx - x0)),
-                     cy + oval["ry"] * 2.4 * (1 - 0.35 * abs(lean)) + (h / 2 - (cy - y0)))
+            drop = lip_h * 1.2 + 2 * feather
+            src_c = (x0 + w / 2 + pp[0] * drop - ax[0] * lean * 0.3 * lip_w,
+                     y0 + h / 2 + pp[1] * drop - ax[1] * lean * 0.3 * lip_w)
+            skin = None
             if w / 2 < src_c[0] < W - w / 2 and h / 2 < src_c[1] < H - h / 2:
-                src = cv2.getRectSubPix(frame, (w, h), src_c).astype(np.float32)
-                ring = (cv2.dilate(hard, np.ones((5, 5), np.uint8), iterations=2) > 0) & (hard == 0)
-                skin = np.median(src[hard > 0], axis=0)
-                d_ring, s_ring = roi[ring], src[ring]
-                ok = (np.abs(d_ring - skin).sum(1) < 90) & (np.abs(s_ring - skin).sum(1) < 90)
-                if ok.sum() > 20:
-                    offset = d_ring[ok].mean(0) - s_ring[ok].mean(0)
-                else:
-                    offset = np.zeros(3, np.float32)
-                skin_fill = src + offset
-                fill = skin_fill if fill is None else skin_fill * (1 - side_on) + fill * side_on
-        if fill is None:
-            base = cv2.inpaint(np.ascontiguousarray(frame[y0:y1, x0:x1]), hard, 5, cv2.INPAINT_TELEA)
-            fill = cv2.GaussianBlur(base.astype(np.float32), (0, 0), max(1.0, 0.18 * ry))
-
-        # carry over the previous frame's fill, moved along with the face
-        if self.prev is not None:
+                src = cv2.getRectSubPix(frame, (w, h), src_c)
+                bx, by, bw, bh = cv2.boundingRect(hard)
+                if bw > 2 and bh > 2:
+                    try:
+                        # centre chosen so OpenCV puts the mask exactly where it is in the ROI
+                        done = cv2.seamlessClone(src, frame, hard, (x0 + bx + bw // 2, y0 + by + bh // 2),
+                                                 cv2.NORMAL_CLONE)
+                        skin = done[y0:y1, x0:x1].astype(np.float32)
+                    except cv2.error:
+                        skin = None
+            if skin is None:
+                base = cv2.inpaint(np.ascontiguousarray(frame[y0:y1, x0:x1]), hard, 5, cv2.INPAINT_TELEA)
+                skin = cv2.GaussianBlur(base.astype(np.float32), (0, 0), max(1.0, 0.25 * lip_h))
+            fill = skin if fill is None else skin * (1 - side_on) + fill * side_on
+        if self.prev is not None and side_on > 0:
+            # side on the fill is all filled-in surroundings, which can shimmer: steady it
             pf, px0, py0, pcx, pcy = self.prev
-            tx, ty = px0 + (cx - pcx) - x0, py0 + (cy - pcy) - y0
-            if abs(cx - pcx) + abs(cy - pcy) < 0.5 * rx:
+            if abs(lc[0] - pcx) + abs(lc[1] - pcy) < 0.5 * lip_w and pf.shape[2] == 3:
+                tx, ty = px0 + (lc[0] - pcx) - x0, py0 + (lc[1] - pcy) - y0
                 warped = cv2.warpAffine(pf, np.float32([[1, 0, tx], [0, 1, ty]]), (w, h),
                                         flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-                fill = fill * (1 - self.keep) + warped * self.keep
-        self.prev = (fill, x0, y0, cx, cy)
-
+                k = self.keep * side_on
+                fill = fill * (1 - k) + warped * k
+        self.prev = (fill, x0, y0, float(lc[0]), float(lc[1]))
         frame[y0:y1, x0:x1] = np.clip(fill * alpha + roi * (1 - alpha), 0, 255).astype(np.uint8)
         return frame
 

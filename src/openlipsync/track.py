@@ -42,7 +42,7 @@ SIZE_PER_EYE_SPAN = 0.78   # sprite width per (3D) outer-eye-corner distance, at
 ANALYSIS_WIDTH = 720
 DROP = 0.035              # lip line sits this fraction of the sprite width below the real one
 DROP_PROFILE = 0.07       # extra drop when side on
-LIPS_SMOOTH = 2.0         # how much the lip outline (for the cover) is smoothed over time, in frames at 30 fps
+LIPS_SMOOTH = 2.5         # how much the lip shape (for the cover) is smoothed over time, in frames at 30 fps
 
 
 def _need(mod: str):
@@ -158,7 +158,7 @@ def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progr
     found = sum(f is not None for f in frames)
     filled, lips = _fill_and_smooth(frames, fps, cuts, lips)
     return {"mode": "face", "fps": fps, "width": W, "height": H, "found": found, "cuts": cuts,
-            "frames": filled, "lips": lips, "cover": cover_ovals(filled, lips, cuts, fps)}
+            "frames": filled, "lips": lips}
 
 
 def _face_frame(pts, W: int, H: int) -> dict:
@@ -280,51 +280,25 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
                 arr = np.array([lips[a + i] for i in lidx], float)          # (k, points, 2)
                 flat = arr.reshape(len(lidx), -1)
                 filled = np.stack([np.interp(np.arange(b - a), lidx, flat[:, j]) for j in range(flat.shape[1])], 1)
-                # smooth every outline point over time so the cover glides instead of jittering
-                filled = np.stack([_gauss(filled[:, j], LIPS_SMOOTH * scale) for j in range(filled.shape[1])], 1)
+                # Pin the outline to the face: express every lip point relative to the
+                # (already smooth) face position, size and tilt, smooth those face-relative
+                # shapes over time, then put them back on the face. The cover then moves
+                # exactly with the head, and only the lip shape itself changes, gently.
+                pts = filled.reshape(b - a, -1, 2)
+                cx = np.array([f["x"] for f in part]); cy = np.array([f["y"] for f in part])
+                sz = np.array([max(1.0, f["span"]) for f in part])
+                ang = np.radians([f["angle"] for f in part])
+                cos, sin = np.cos(ang)[:, None], np.sin(ang)[:, None]
+                dx, dy = pts[..., 0] - cx[:, None], pts[..., 1] - cy[:, None]
+                lu = (dx * cos + dy * sin) / sz[:, None]
+                lv = (-dx * sin + dy * cos) / sz[:, None]
+                lu = np.stack([_gauss(lu[:, j], LIPS_SMOOTH * scale) for j in range(lu.shape[1])], 1)
+                lv = np.stack([_gauss(lv[:, j], LIPS_SMOOTH * scale) for j in range(lv.shape[1])], 1)
+                gx = cx[:, None] + (lu * cos - lv * sin) * sz[:, None]
+                gy = cy[:, None] + (lu * sin + lv * cos) * sz[:, None]
                 for i in range(b - a):
-                    out_lips[a + i] = filled[i].reshape(-1, 2).tolist()
+                    out_lips[a + i] = np.stack([gx[i], gy[i]], 1).tolist()
     return out, out_lips
-
-
-def cover_ovals(frames: list[dict], lips: list, cuts: list[int], fps: float) -> list:
-    """A smooth oval per frame that the lip cover fills: centred on the lips, lined
-    up with the head's tilt, and sized to the biggest the mouth gets over the
-    surrounding half second, so it doesn't pump as the mouth opens and closes. All
-    of it is smoothed over time within each shot."""
-    n = len(frames)
-    raw = []
-    for f, lp in zip(frames, lips):
-        if not lp or f.get("hidden"):
-            raw.append(None)
-            continue
-        pts = np.array(lp, float)
-        a = math.radians(f.get("angle", 0.0))
-        ax, pp = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
-        u, v = pts @ ax, pts @ pp
-        cu, cv = (u.max() + u.min()) / 2, (v.max() + v.min()) / 2
-        c = cu * ax + cv * pp
-        raw.append([c[0], c[1], (u.max() - u.min()) / 2, (v.max() - v.min()) / 2, f.get("angle", 0.0)])
-    out: list = [None] * n
-    bounds = [0] + sorted(c for c in cuts if 0 < c < n) + [n]
-    scale = fps / 30
-    win = max(1, int(round(0.25 * fps)))
-    for a0, b0 in zip(bounds, bounds[1:]):
-        idx = [i for i in range(a0, b0) if raw[i] is not None]
-        if not idx:
-            continue
-        arr = np.array([np.interp(np.arange(a0, b0), idx, [raw[i][k] for i in idx]) for k in range(5)])
-        for k in (2, 3):  # size: rolling max, so it holds the open-mouth size
-            m = arr[k].copy()
-            for i in range(len(m)):
-                m[i] = arr[k][max(0, i - win):i + win + 1].max()
-            arr[k] = m
-        for k, sig in ((0, 2.5), (1, 2.5), (2, 4.0), (3, 4.0), (4, 3.0)):
-            arr[k] = _gauss(arr[k], sig * scale)
-        for j, i in enumerate(range(a0, b0)):
-            out[i] = {"cx": float(arr[0][j]), "cy": float(arr[1][j]), "rx": float(arr[2][j]),
-                      "ry": float(arr[3][j]), "angle": float(arr[4][j])}
-    return out
 
 
 # ---------------------------------------------------------------- track -> placement
