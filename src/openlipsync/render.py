@@ -159,79 +159,95 @@ class SpritePack:
         return self._cache[key]
 
 
-def cover_mouth(frame: np.ndarray, lips: list, turn: float = 0.0) -> np.ndarray:
-    """Hide the real lips.
+class MouthCover:
+    """Hides the real lips under a soft-edged oval of skin that glides with the face.
 
-    Facing the camera: the lip outline, stretched past the corners, is filled with
-    a nearby patch of the person's own skin, Poisson-blended so colour and light
-    match while stubble and grain stay. The patch sits at a fixed offset from the
-    mouth that changes smoothly with the head turn (under the lip, sliding toward
-    the near cheek), so the cover moves with the face and never jumps.
+    The oval comes from the smoothed track (see track.cover_ovals), so its motion
+    is smooth to begin with. Inside it, the colour and light come from filling the
+    area in from its surroundings, and the skin texture (stubble, pores) comes from
+    a nearby patch under the lip / toward the near cheek, sampled at sub-pixel
+    positions so it never steps a whole pixel. Each frame's fill is blended with the
+    previous one, moved along with the face, so the inside doesn't flicker. The
+    edge is feathered wide. Side on, the lips stick out into the background, so the
+    oval reaches further forward and the texture fades out (it's filled from
+    background and cheek only)."""
 
-    Side on: the lips stick out past the face into the background, so instead the
-    area is filled in from its surroundings (background in front, cheek behind),
-    which erases the lips from the silhouette. In between, the two are mixed."""
-    import cv2
-    pts = np.array(lips, np.float32)
-    if len(pts) < 12:
+    def __init__(self, keep: float = 0.45):
+        self.keep = keep          # share of the previous frame's fill that carries over
+        self.reset()
+
+    def reset(self) -> None:
+        self.prev = None          # (fill, x0, y0, cx, cy)
+
+    def apply(self, frame: np.ndarray, oval: dict, turn: float = 0.0) -> np.ndarray:
+        import cv2
+        side_on = min(1.0, max(0.0, (abs(turn) - 45) / 35))
+        rx = oval["rx"] * (1.3 + 0.5 * side_on)
+        ry = oval["ry"] * (1.35 + 0.4 * side_on) + oval["rx"] * 0.08
+        ang = oval["angle"]
+        cx = oval["cx"] + (math.copysign(1, turn) * side_on * 0.3 * oval["rx"] if turn else 0.0)
+        cy = oval["cy"]
+        feather = max(2.0, 0.35 * min(rx, ry))
+        H, W = frame.shape[:2]
+        reach = max(rx, ry) + 3 * feather
+        x0, y0 = int(math.floor(cx - reach)), int(math.floor(cy - reach))
+        x1, y1 = int(math.ceil(cx + reach)), int(math.ceil(cy + reach))
+        if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or rx < 3 or ry < 2:
+            self.reset()
+            return frame
+        w, h = x1 - x0, y1 - y0
+        S = 16  # sub-pixel drawing: cv2 shift of 4 bits
+
+        def oval_mask(ax_x, ax_y):
+            m = np.zeros((h, w), np.uint8)
+            cv2.ellipse(m, (int(round((cx - x0) * S)), int(round((cy - y0) * S))),
+                        (int(round(ax_x * S)), int(round(ax_y * S))), ang, 0, 360, 255, -1,
+                        lineType=cv2.LINE_AA, shift=4)
+            return m
+
+        alpha = cv2.GaussianBlur(oval_mask(rx, ry), (0, 0), feather).astype(np.float32)[..., None] / 255.0
+        hard = (oval_mask(rx + 1.5 * feather, ry + 1.5 * feather) > 0).astype(np.uint8) * 255
+        roi = frame[y0:y1, x0:x1].astype(np.float32)
+
+        fill = None
+        if side_on > 0:
+            # side on: fill in from the surroundings (background in front, cheek behind)
+            base = cv2.inpaint(np.ascontiguousarray(frame[y0:y1, x0:x1]), hard, 5, cv2.INPAINT_TELEA)
+            fill = cv2.GaussianBlur(base.astype(np.float32), (0, 0), max(1.0, 0.18 * ry))
+        if side_on < 1:
+            # facing the camera: the person's own skin from under the lip / toward the near cheek,
+            # shifted in colour to match the skin around the mouth (background pixels ignored)
+            lean = math.sin(math.radians(max(-80.0, min(80.0, turn))))
+            src_c = (cx - lean * oval["rx"] * 1.1 + (w / 2 - (cx - x0)),
+                     cy + oval["ry"] * 2.4 * (1 - 0.35 * abs(lean)) + (h / 2 - (cy - y0)))
+            if w / 2 < src_c[0] < W - w / 2 and h / 2 < src_c[1] < H - h / 2:
+                src = cv2.getRectSubPix(frame, (w, h), src_c).astype(np.float32)
+                ring = (cv2.dilate(hard, np.ones((5, 5), np.uint8), iterations=2) > 0) & (hard == 0)
+                skin = np.median(src[hard > 0], axis=0)
+                d_ring, s_ring = roi[ring], src[ring]
+                ok = (np.abs(d_ring - skin).sum(1) < 90) & (np.abs(s_ring - skin).sum(1) < 90)
+                if ok.sum() > 20:
+                    offset = d_ring[ok].mean(0) - s_ring[ok].mean(0)
+                else:
+                    offset = np.zeros(3, np.float32)
+                skin_fill = src + offset
+                fill = skin_fill if fill is None else skin_fill * (1 - side_on) + fill * side_on
+        if fill is None:
+            base = cv2.inpaint(np.ascontiguousarray(frame[y0:y1, x0:x1]), hard, 5, cv2.INPAINT_TELEA)
+            fill = cv2.GaussianBlur(base.astype(np.float32), (0, 0), max(1.0, 0.18 * ry))
+
+        # carry over the previous frame's fill, moved along with the face
+        if self.prev is not None:
+            pf, px0, py0, pcx, pcy = self.prev
+            tx, ty = px0 + (cx - pcx) - x0, py0 + (cy - pcy) - y0
+            if abs(cx - pcx) + abs(cy - pcy) < 0.5 * rx:
+                warped = cv2.warpAffine(pf, np.float32([[1, 0, tx], [0, 1, ty]]), (w, h),
+                                        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                fill = fill * (1 - self.keep) + warped * self.keep
+        self.prev = (fill, x0, y0, cx, cy)
+
+        frame[y0:y1, x0:x1] = np.clip(fill * alpha + roi * (1 - alpha), 0, 255).astype(np.uint8)
         return frame
-    axis = pts[10] - pts[0]                      # corner to corner (landmarks 61 -> 291)
-    mouth_w = float(np.linalg.norm(axis)) + 1e-6
-    # side on, the outline folds over itself (a bow tie): use its outer hull, which has no folds
-    pts = cv2.convexHull(pts).reshape(-1, 2).astype(np.float32)
-    ref = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), 1.0)
-    if mouth_w < 0.6 * ref:                      # corners nearly on top of each other: use the image axis
-        axis = np.array([1.0, 0.0], np.float32)
-        mouth_w = ref
-    else:
-        axis /= mouth_w
-    perp = np.array([-axis[1], axis[0]])
-    c = pts.mean(0)
-    rel = pts - c
-    along, across = rel @ axis, rel @ perp
-    side_on = min(1.0, max(0.0, (abs(turn) - 45) / 35))   # 0 facing camera .. 1 full profile
-    stretch = np.full(len(pts), 1.22)
-    across_k = np.full(len(pts), 1.12 + 0.35 * side_on)
-    if abs(turn) > 1:
-        # side on, the front of the lips is the silhouette: reach past it into the background
-        front = rel[:, 0] * np.sign(turn) > 0
-        stretch[front] = 1.22 + 0.9 * side_on
-    pts = c + np.outer(along * stretch, axis) + np.outer(across * across_k, perp)
-    H, W = frame.shape[:2]
-    size = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), mouth_w)
-    pad = max(4, int(size * 0.12))
-    x0, y0 = np.floor(pts.min(0)).astype(int) - pad
-    x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
-    if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or x1 - x0 < 8 or y1 - y0 < 6:
-        return frame
-    mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
-    cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
-    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, pad // 3))
-    roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
-    soft = cv2.GaussianBlur(mask, (0, 0), max(1.0, pad * 0.35)).astype(np.float32)[..., None] / 255.0
-
-    filled = None
-    if side_on > 0:
-        filled = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA).astype(np.float32)
-    if side_on < 1:
-        h = y1 - y0
-        lean = math.sin(math.radians(max(-80.0, min(80.0, turn))))
-        ox = int(-lean * mouth_w * 0.55)          # toward the near cheek
-        oy = int(h * (1.0 - 0.35 * abs(lean)))    # under the lower lip
-        sx0, sy0 = x0 + ox, y0 + oy
-        cloned = None
-        if 1 <= sx0 and sx0 + (x1 - x0) <= W - 1 and 1 <= sy0 and sy0 + h <= H - 1:
-            src = np.ascontiguousarray(frame[sy0:sy0 + h, sx0:sx0 + (x1 - x0)])
-            try:
-                full = cv2.seamlessClone(src, frame, mask, ((x0 + x1) // 2, (y0 + y1) // 2), cv2.NORMAL_CLONE)
-                cloned = full[y0:y1, x0:x1].astype(np.float32)
-            except cv2.error:
-                cloned = None
-        if cloned is None:
-            cloned = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA).astype(np.float32)
-        filled = cloned if filled is None else cloned * (1 - side_on) + filled * side_on
-    frame[y0:y1, x0:x1] = (filled * soft + roi.astype(np.float32) * (1 - soft)).astype(np.uint8)
-    return frame
 
 
 def debug_mark(frame: np.ndarray, place: Place, lost: bool = False) -> np.ndarray:

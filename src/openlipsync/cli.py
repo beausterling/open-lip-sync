@@ -11,7 +11,7 @@ import numpy as np
 
 from . import __version__, media
 from .mouth import contact_sheet, parse_style
-from .render import (Place, Placement, SpritePack, composite, composite_rgba, cover_mouth, debug_mark,
+from .render import (Place, Placement, SpritePack, composite, composite_rgba, MouthCover, debug_mark,
                      grid_frame, poses, sprite_for)
 from .timing import Timeline, build
 
@@ -92,6 +92,11 @@ def cmd_sync(args) -> None:
                       args.mouth_width if args.mouth_width is not None else 0.2, args.angle, args.keys, args.turn)
     style = _style(args)
     cover = bool(raw and raw["mode"] == "face" and not args.no_cover)
+    if cover and not raw.get("cover"):  # track files saved before ovals existed
+        from .track import cover_ovals
+        raw["cover"] = cover_ovals(raw["frames"], raw["lips"], raw.get("cuts", []), raw["fps"])
+    coverer = MouthCover()
+    cut_set = set(raw.get("cuts", [])) if raw else set()
     print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}, "
           f"placement={'tracked ' + raw['mode'] if raw else 'fixed'}", file=sys.stderr)
     writer = media.Writer(args.output, W, H, fps, args.audio)
@@ -105,8 +110,10 @@ def cmd_sync(args) -> None:
             frame = last.copy() if last is not None else np.zeros((H, W, 3), np.uint8)
         last = frame
         p = tracked[i] if tracked else place.at(i / fps)
-        if cover and i < len(raw["lips"]) and raw["lips"][i]:
-            frame = cover_mouth(frame, raw["lips"][i], p.turn if p else 0.0)
+        if i in cut_set:
+            coverer.reset()
+        if cover and i < len(raw["cover"]) and raw["cover"][i]:
+            frame = coverer.apply(frame, raw["cover"][i], p.turn if p else 0.0)
         if p is None:  # a shot with no face in it: no mouth
             writer.write(frame)
             _progress(i + 1, n, t0)

@@ -158,7 +158,7 @@ def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progr
     found = sum(f is not None for f in frames)
     filled, lips = _fill_and_smooth(frames, fps, cuts, lips)
     return {"mode": "face", "fps": fps, "width": W, "height": H, "found": found, "cuts": cuts,
-            "frames": filled, "lips": lips}
+            "frames": filled, "lips": lips, "cover": cover_ovals(filled, lips, cuts, fps)}
 
 
 def _face_frame(pts, W: int, H: int) -> dict:
@@ -285,6 +285,46 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
                 for i in range(b - a):
                     out_lips[a + i] = filled[i].reshape(-1, 2).tolist()
     return out, out_lips
+
+
+def cover_ovals(frames: list[dict], lips: list, cuts: list[int], fps: float) -> list:
+    """A smooth oval per frame that the lip cover fills: centred on the lips, lined
+    up with the head's tilt, and sized to the biggest the mouth gets over the
+    surrounding half second, so it doesn't pump as the mouth opens and closes. All
+    of it is smoothed over time within each shot."""
+    n = len(frames)
+    raw = []
+    for f, lp in zip(frames, lips):
+        if not lp or f.get("hidden"):
+            raw.append(None)
+            continue
+        pts = np.array(lp, float)
+        a = math.radians(f.get("angle", 0.0))
+        ax, pp = np.array([math.cos(a), math.sin(a)]), np.array([-math.sin(a), math.cos(a)])
+        u, v = pts @ ax, pts @ pp
+        cu, cv = (u.max() + u.min()) / 2, (v.max() + v.min()) / 2
+        c = cu * ax + cv * pp
+        raw.append([c[0], c[1], (u.max() - u.min()) / 2, (v.max() - v.min()) / 2, f.get("angle", 0.0)])
+    out: list = [None] * n
+    bounds = [0] + sorted(c for c in cuts if 0 < c < n) + [n]
+    scale = fps / 30
+    win = max(1, int(round(0.25 * fps)))
+    for a0, b0 in zip(bounds, bounds[1:]):
+        idx = [i for i in range(a0, b0) if raw[i] is not None]
+        if not idx:
+            continue
+        arr = np.array([np.interp(np.arange(a0, b0), idx, [raw[i][k] for i in idx]) for k in range(5)])
+        for k in (2, 3):  # size: rolling max, so it holds the open-mouth size
+            m = arr[k].copy()
+            for i in range(len(m)):
+                m[i] = arr[k][max(0, i - win):i + win + 1].max()
+            arr[k] = m
+        for k, sig in ((0, 2.5), (1, 2.5), (2, 4.0), (3, 4.0), (4, 3.0)):
+            arr[k] = _gauss(arr[k], sig * scale)
+        for j, i in enumerate(range(a0, b0)):
+            out[i] = {"cx": float(arr[0][j]), "cy": float(arr[1][j]), "rx": float(arr[2][j]),
+                      "ry": float(arr[3][j]), "angle": float(arr[4][j])}
+    return out
 
 
 # ---------------------------------------------------------------- track -> placement
