@@ -42,6 +42,7 @@ SIZE_PER_EYE_SPAN = 0.78   # sprite width per (3D) outer-eye-corner distance, at
 ANALYSIS_WIDTH = 720
 DROP = 0.035              # lip line sits this fraction of the sprite width below the real one
 DROP_PROFILE = 0.07       # extra drop when side on
+LIPS_SMOOTH = 2.0         # how much the lip outline (for the cover) is smoothed over time, in frames at 30 fps
 
 
 def _need(mod: str):
@@ -279,6 +280,8 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
                 arr = np.array([lips[a + i] for i in lidx], float)          # (k, points, 2)
                 flat = arr.reshape(len(lidx), -1)
                 filled = np.stack([np.interp(np.arange(b - a), lidx, flat[:, j]) for j in range(flat.shape[1])], 1)
+                # smooth every outline point over time so the cover glides instead of jittering
+                filled = np.stack([_gauss(filled[:, j], LIPS_SMOOTH * scale) for j in range(filled.shape[1])], 1)
                 for i in range(b - a):
                     out_lips[a + i] = filled[i].reshape(-1, 2).tolist()
     return out, out_lips

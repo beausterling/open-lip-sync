@@ -160,31 +160,46 @@ class SpritePack:
 
 
 def cover_mouth(frame: np.ndarray, lips: list, turn: float = 0.0) -> np.ndarray:
-    """Hide the real lips under real skin. The lip outline is stretched past the
-    corners (where lips meet, the real mouth tends to peek out), then filled with a
-    nearby patch of the person's own skin, Poisson-blended so colour and light match
-    while stubble, pores and grain stay. Of a few nearby patches (under the lip, and
-    toward the near cheek when the head is turned), the one whose surroundings best
-    match the mouth's surroundings is used."""
+    """Hide the real lips.
+
+    Facing the camera: the lip outline, stretched past the corners, is filled with
+    a nearby patch of the person's own skin, Poisson-blended so colour and light
+    match while stubble and grain stay. The patch sits at a fixed offset from the
+    mouth that changes smoothly with the head turn (under the lip, sliding toward
+    the near cheek), so the cover moves with the face and never jumps.
+
+    Side on: the lips stick out past the face into the background, so instead the
+    area is filled in from its surroundings (background in front, cheek behind),
+    which erases the lips from the silhouette. In between, the two are mixed."""
     import cv2
     pts = np.array(lips, np.float32)
     if len(pts) < 12:
         return frame
-    c = pts.mean(0)
     axis = pts[10] - pts[0]                      # corner to corner (landmarks 61 -> 291)
     mouth_w = float(np.linalg.norm(axis)) + 1e-6
-    axis /= mouth_w
+    # side on, the outline folds over itself (a bow tie): use its outer hull, which has no folds
+    pts = cv2.convexHull(pts).reshape(-1, 2).astype(np.float32)
+    ref = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), 1.0)
+    if mouth_w < 0.6 * ref:                      # corners nearly on top of each other: use the image axis
+        axis = np.array([1.0, 0.0], np.float32)
+        mouth_w = ref
+    else:
+        axis /= mouth_w
     perp = np.array([-axis[1], axis[0]])
+    c = pts.mean(0)
     rel = pts - c
     along, across = rel @ axis, rel @ perp
+    side_on = min(1.0, max(0.0, (abs(turn) - 45) / 35))   # 0 facing camera .. 1 full profile
     stretch = np.full(len(pts), 1.22)
-    if abs(turn) > 35:
-        # turned: don't stretch the front corner out past the face into the background
+    across_k = np.full(len(pts), 1.12 + 0.35 * side_on)
+    if abs(turn) > 1:
+        # side on, the front of the lips is the silhouette: reach past it into the background
         front = rel[:, 0] * np.sign(turn) > 0
-        stretch[front] = 1.0 + 0.22 * max(0.0, (60 - abs(turn)) / 25)
-    pts = c + np.outer(along * stretch, axis) + np.outer(across * 1.12, perp)
+        stretch[front] = 1.22 + 0.9 * side_on
+    pts = c + np.outer(along * stretch, axis) + np.outer(across * across_k, perp)
     H, W = frame.shape[:2]
-    pad = max(4, int(mouth_w * 0.12))
+    size = max(float(np.ptp(pts[:, 0])), float(np.ptp(pts[:, 1])), mouth_w)
+    pad = max(4, int(size * 0.12))
     x0, y0 = np.floor(pts.min(0)).astype(int) - pad
     x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
     if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or x1 - x0 < 8 or y1 - y0 < 6:
@@ -192,32 +207,30 @@ def cover_mouth(frame: np.ndarray, lips: list, turn: float = 0.0) -> np.ndarray:
     mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
     cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
     mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, pad // 3))
-    ring = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(2, pad // 2)) & ~mask
-    ring_sel = ring > 0
-    dst_ring = frame[y0:y1, x0:x1][ring_sel].astype(np.float32)
-
-    h = y1 - y0
-    side = -1 if turn > 0 else 1                 # the near cheek is opposite the way the face points
-    dx = int(side * min(1.0, abs(math.sin(math.radians(turn))) * 1.4) * mouth_w * 0.55)
-    best, best_cost = None, None
-    for ox, oy in ((0, int(h * 1.0)), (dx, int(h * 0.95)), (dx, int(h * 0.5)), (int(dx * 1.4), 0),
-                   (0, int(h * 0.75))):
-        sx0, sy0 = x0 + ox, y0 + oy
-        if sx0 < 1 or sy0 < 1 or sx0 + (x1 - x0) > W - 1 or sy0 + h > H - 1 or (ox == 0 and oy == 0):
-            continue
-        src = frame[sy0:sy0 + h, sx0:sx0 + (x1 - x0)]
-        # how alike the patch's surroundings are to the mouth's: colour and texture
-        cost = float(np.mean(np.abs(src[ring_sel].astype(np.float32) - dst_ring.mean(0)))) + \
-            0.5 * abs(float(src.astype(np.float32).std()) - float(dst_ring.std()))
-        if best_cost is None or cost < best_cost:
-            best, best_cost = np.ascontiguousarray(src), cost
-    if best is not None:
-        try:
-            return cv2.seamlessClone(best, frame, mask, ((x0 + x1) // 2, (y0 + y1) // 2), cv2.NORMAL_CLONE)
-        except cv2.error:
-            pass
     roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
-    frame[y0:y1, x0:x1] = cv2.inpaint(roi, mask, pad, cv2.INPAINT_TELEA)
+    soft = cv2.GaussianBlur(mask, (0, 0), max(1.0, pad * 0.35)).astype(np.float32)[..., None] / 255.0
+
+    filled = None
+    if side_on > 0:
+        filled = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA).astype(np.float32)
+    if side_on < 1:
+        h = y1 - y0
+        lean = math.sin(math.radians(max(-80.0, min(80.0, turn))))
+        ox = int(-lean * mouth_w * 0.55)          # toward the near cheek
+        oy = int(h * (1.0 - 0.35 * abs(lean)))    # under the lower lip
+        sx0, sy0 = x0 + ox, y0 + oy
+        cloned = None
+        if 1 <= sx0 and sx0 + (x1 - x0) <= W - 1 and 1 <= sy0 and sy0 + h <= H - 1:
+            src = np.ascontiguousarray(frame[sy0:sy0 + h, sx0:sx0 + (x1 - x0)])
+            try:
+                full = cv2.seamlessClone(src, frame, mask, ((x0 + x1) // 2, (y0 + y1) // 2), cv2.NORMAL_CLONE)
+                cloned = full[y0:y1, x0:x1].astype(np.float32)
+            except cv2.error:
+                cloned = None
+        if cloned is None:
+            cloned = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA).astype(np.float32)
+        filled = cloned if filled is None else cloned * (1 - side_on) + filled * side_on
+    frame[y0:y1, x0:x1] = (filled * soft + roi.astype(np.float32) * (1 - soft)).astype(np.uint8)
     return frame
 
 
