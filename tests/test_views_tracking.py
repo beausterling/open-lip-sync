@@ -145,3 +145,22 @@ def test_mirror_pass_keeps_trying_while_a_face_is_missing():
     assert not _want_mirror(2, cands, 30)
     assert not _want_mirror(1, [one] * 40, 30)   # only ever one face: nothing to look for
     assert _want_mirror(0, [], 30)               # nothing found: always try
+
+
+def test_turn_keyframes_ease_between_views():
+    from openlipsync.render import parse_turns, turn_at
+    keys = parse_turns("6:0,0:0,7:-40")          # any order
+    assert keys == [(0.0, 0.0), (6.0, 0.0), (7.0, -40.0)]
+    assert turn_at(keys, 3) == 0 and turn_at(keys, 9) == -40
+    assert -40 < turn_at(keys, 6.5) < 0
+    assert turn_at(keys, 6.1) > -20 > turn_at(keys, 6.9)   # eased, not linear
+
+
+def test_patch_cover_hides_a_real_mouth_line():
+    import numpy as np
+    from openlipsync.render import PatchCover, Place
+    img = np.full((200, 200, 3), 190, np.uint8)
+    img[118:122, 70:130] = 20                      # the animal's real mouth: a dark line
+    out = PatchCover().apply(img, Place(100, 110, 80))
+    assert img[120, 100].mean() < 40 and out[120, 100].mean() > 150
+    assert (out[5, 5] == img[5, 5]).all()            # far away: untouched

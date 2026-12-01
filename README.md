@@ -10,7 +10,7 @@ The subject can be a person, a dog, a toaster or a doodle. The mouth is a flat b
 
 On video it tracks the face and sizes the mouth to it. As the head turns, the mouth switches to its three-quarter and side-profile drawings. Animals, objects and drawings get point tracking instead.
 
-Full demos with sound: [head turns](examples/demo-head-turns.mp4), [moving dog](examples/demo-dog-tracked.mp4), [still dog](examples/demo-dog.mp4), [drawing](examples/demo-drawing.mp4)
+Full demos with sound: [head turns](examples/demo-head-turns.mp4), [dogs turning: front, 3/4 and profile](examples/demo-dog-turns.mp4), [moving dog](examples/demo-dog-tracked.mp4), [still dog](examples/demo-dog.mp4), [drawing](examples/demo-drawing.mp4)
 
 ## Install
 
@@ -53,7 +53,11 @@ openlipsync sync talking-head.mp4 new-voice.mp3 -o out.mp4
 openlipsync frame pet.mp4 --at 4               # writes a frame with a 0.1 grid, to read x/y off
 openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --at 4 --mouth-width 0.13 -o out.mp4
 
-# (an animal's mouth: --y low on the muzzle, between the nose and the chin, and --mouth-width about 1.5 times the nose's width)
+# (an animal's mouth: on its real mouth, just under the nose, and --mouth-width about the nose's width;
+#  the real mouth is softened under a blurred patch automatically)
+
+# the animal turns its head: say when, in seconds:degrees (+ = facing frame right, 45 = 3/4, 90 = profile)
+openlipsync sync pet.mp4 voice.mp3 --track point --x 0.52 --y 0.7 --at 3 --mouth-width 0.24 --turns 0:0,6:0,7:-40 -o out.mp4
 
 # fixed placement, nothing tracked (good for stills)
 openlipsync sync drawing.png voice.mp3 --x 0.5 --y 0.66 --mouth-width 0.3 -o out.mp4
@@ -102,7 +106,9 @@ Placement and tracking:
 - `--keep-audio`: mix the video's own sound under the new voice (for the second speaker in a dialogue).
 - `--mouth-scale 1.2`: with face tracking, makes the mouth bigger or smaller relative to the face.
 - `--profile-at 70`: how far the measured head turn must go (in degrees) to count as a full side profile. Lower it if profiles show the 3/4 mouth.
-- `--no-cover`: face tracking hides the person's real lips on every frame under a clean, soft patch of their own skin tone. The patch is shaped from their actual lip outline (not the cartoon), rounded off and grown past the corners where the lips meet, with a wide feathered edge. It's pinned to the face and smoothed over time, and shots where the head is side on (where face landmarks are noisier) are smoothed harder, so it glides with the head instead of jittering. The colour comes from the bare skin around the mouth, leaving out stubble and shadow, so there's no texture under the cartoon. Turned away from the camera, the backdrop's colour is read from well in front of the face: the patch never paints skin onto it, and side on it redraws the profile without lips, backdrop in front of a straight face line and skin behind it. This flag turns the cover off. `--cover-only` renders just the cover, with no cartoon mouth, to check it.
+- `--turns 0:0,6:0,7:-40`: for an animal, object or picture, how far it's turned over time, as seconds:degrees (+ = facing frame right, 45 = 3/4 view, 90 = profile). The mouth switches to its 3/4 and profile drawings, eased between the keyframes. Faces measure their own turn.
+- `--cover`: soften the real mouth under the cartoon in a still picture. Point tracking does it by default: the area under the cartoon is filled in from the fur around it, softened and blended in with a feathered edge, and it moves, scales and turns with the mouth.
+- `--no-cover`: face tracking hides the person's real lips on every frame under a clean, soft patch of their own skin tone. The patch is shaped from their actual lip outline (not the cartoon), rounded off and grown past the corners where the lips meet, with a wide feathered edge. It's pinned to the face and smoothed over time, and shots where the head is side on (where face landmarks are noisier) are smoothed harder, so it glides with the head instead of jittering. The colour comes from the bare skin around the mouth, leaving out stubble and shadow, so there's no texture under the cartoon. Turned away from the camera, the backdrop's colour is read from well in front of the face: the patch never paints skin onto it, and side on it redraws the profile without lips, backdrop in front of a straight face line and skin behind it. This flag turns the cover off (for faces, animals and objects). `--cover-only` renders just the cover, with no cartoon mouth, to check it.
 - `--save-track t.json` / `--track-file t.json`: track once, then re-render instantly.
 - `--debug`: draws the tracked point, turn, tilt and size on the video. Red means the face was lost there and the position is filled in.
 - `--x --y --mouth-width --angle --turn`: manual placement. Values up to 1 are fractions of the frame; bigger values are pixels. `--turn 45` draws a 3/4 mouth and `--turn 90` a profile (negative values face left).
@@ -230,3 +236,5 @@ Anyone who contributes valuable code that gets merged earns a permanent mention 
 ## License
 
 MIT
+
+Demo footage: the dogs in `demo-dog-turns.mp4` are from Pexels (videos by Aniya Bourne and Samson Katt).

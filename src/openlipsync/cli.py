@@ -5,13 +5,15 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 
 from . import __version__, media
 from .mouth import contact_sheet, parse_style
-from .render import (Place, Placement, SpritePack, composite, composite_rgba, MouthCover, debug_mark,
+from .render import (Place, Placement, SpritePack, composite, composite_rgba, MouthCover, PatchCover, debug_mark,
+                     parse_turns, turn_at,
                      grid_frame, poses, sprite_for)
 from .timing import Timeline, build
 
@@ -109,6 +111,10 @@ def cmd_sync(args) -> None:
     style = _style(args)
     cover = bool(raw and raw["mode"] == "face" and not args.no_cover)
     coverer = MouthCover()
+    # an animal or object: soften its real mouth under the cartoon (point tracking by
+    # default; a still picture or fixed placement only with --cover)
+    patch = PatchCover() if (not args.no_cover and ((raw and raw["mode"] == "point") or args.cover)) else None
+    turns = parse_turns(args.turns)
     cut_set = set(raw.get("cuts", [])) if raw else set()
     print(f"openlipsync: {n} frames at {fps:g} fps, engine={tl.engine}, words={len(tl.words)}, "
           f"placement={'tracked ' + raw['mode'] if raw else 'fixed'}", file=sys.stderr)
@@ -130,10 +136,14 @@ def cmd_sync(args) -> None:
             frame = last.copy() if last is not None else np.zeros((H, W, 3), np.uint8)
         last = frame
         p = tracked[i] if tracked else place.at(i / fps)
+        if p is not None and turns:
+            p = replace(p, turn=turn_at(turns, i / fps))
         if i in cut_set:
             coverer.reset()
         if cover and i < len(raw["lips"]) and raw["lips"][i]:
             frame = coverer.apply(frame, raw["lips"][i], p.turn if p else 0.0, p.angle if p else 0.0)
+        if patch is not None and p is not None:
+            frame = patch.apply(frame, p)
         if p is None or args.cover_only:  # no face in this shot (or only checking the cover): no mouth
             writer.write(frame)
             _progress(i + 1, n, t0)
@@ -282,7 +292,7 @@ def main(argv=None) -> None:
     p.add_argument("--pick", help="follow the face nearest this spot, X,Y (fractions or pixels), seen at --at seconds")
     p.add_argument("--at", type=float, default=0.0,
                    help="time in seconds that --pick, or --x/--y with --track point, refer to (default 0)")
-    p.add_argument("--no-cover", action="store_true", help="with face tracking: don't paint over the real lips")
+    p.add_argument("--no-cover", action="store_true", help="keep the real mouth visible (by default it is hidden: lips on a face, a soft patch on an animal)")
     p.add_argument("--save-track", help="write the tracking data to this JSON")
     p.add_argument("--track-file", help="reuse tracking data from --save-track instead of tracking again")
     p.add_argument("--debug", action="store_true", help="draw the tracked point, turn and size on the video")
@@ -294,6 +304,10 @@ def main(argv=None) -> None:
     p.add_argument("--turn", type=float, default=0.0,
                    help="fixed head turn in degrees (+ = facing frame right): 45 = 3/4 view, 90 = profile")
     p.add_argument("--keys", help="JSON keyframes [{t, x, y, width, angle, turn}] for a moving mouth")
+    p.add_argument("--turns", help="head turn over time for an animal, object or picture, as seconds:degrees, "
+                   "e.g. 0:0,3:-45,5:-90 (+ = facing frame right; 45 = 3/4 view, 90 = profile; eased in between)")
+    p.add_argument("--cover", action="store_true",
+                   help="soften the real mouth under the cartoon in a still picture (point tracking does this by default)")
     p.add_argument("--no-loop", action="store_true", help="hold the last frame instead of looping a short video")
     p.add_argument("--keep-audio", action="store_true",
                    help="mix the video's own sound under the new voice (for a second character in a dialogue)")

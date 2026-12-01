@@ -77,7 +77,9 @@ openlipsync frame pet.mp4 --at 4      # find a moment where the subject is clear
 openlipsync sync pet.mp4 voice.mp3 --track point --x 0.65 --y 0.68 --at 4 --mouth-width 0.12 -o out.mp4
 ```
 
-Where to put an animal's mouth: centre `--x` on the muzzle, and put `--y` low on it, about three quarters of the way from the bottom of the nose to the chin, so the top of the cartoon sits just under the nose. Make `--mouth-width` about 1.5 times the nose's width (for a dog filling a third of the frame, that's around 0.18). Don't go wider than that: a mouth the full width of the muzzle looks like a giant grin. Too high, too small and too big are all common mistakes, so check a frame before handing it over.
+Where to put an animal's mouth: on its real mouth, with the top of the cartoon just under the nose. On a short muzzle (a golden retriever face-on) that's right below the nose; on a long one, put it on the real lips, lower down. Make `--mouth-width` about the width of the nose (1 to 1.2 times). Bigger looks like a giant grin, smaller disappears. Check a frame before handing it over. The real mouth is softened under a blurred patch automatically (`--no-cover` turns that off; `--cover` adds it to a still picture).
+
+**When the animal turns its head**, look at a frame every half second and write down when it faces the camera, 3/4 or side on, then pass `--turns` as seconds:degrees (+ = facing frame right, 45 = 3/4, 90 = profile), e.g. `--turns 0:0,6:0,7:-40`. The cartoon switches to its 3/4 and profile drawings to match. For a profile, put `--x` just behind the front of the lips. A cut to a very different angle needs its own run (split the clip at the cut, render each part with its own `--x/--y/--at`, then join them). A black mouth vanishes on a dark muzzle, so prefer a light-faced animal for demos, or change the colour with `--mouth-color`.
 
 - **Both directions:** tracking starts at `--at` and runs forwards and backwards from there.
 - **No drift:** the tool remembers what the subject looks like, so the position and size stay locked on it over long clips while it moves, zooms and turns.

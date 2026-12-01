@@ -288,6 +288,75 @@ class MouthCover:
         return frame
 
 
+class PatchCover:
+    """Hides an animal's or object's real mouth (point tracking and still pictures):
+    the area under the cartoon is filled in from the fur or surface around it, then
+    softened, and blended in with a wide feathered edge. Follows the placement, so
+    it moves, scales, tilts and narrows with a turn the same way the cartoon does."""
+
+    WIDE = 0.62      # half-width of the patch, in mouth widths
+    TALL = 0.42      # half-height
+    DOWN = 0.18      # the patch's centre sits this far below the lip line (real mouths hang low)
+
+    def apply(self, frame: np.ndarray, place: "Place") -> np.ndarray:
+        import cv2
+        w = float(place.width)
+        if w < 6:
+            return frame
+        H, W = frame.shape[:2]
+        side_on = min(1.0, abs(place.turn) / 90.0)
+        a = math.radians(place.angle)
+        cx = place.x - self.DOWN * w * math.sin(a)
+        cy = place.y + self.DOWN * w * math.cos(a)
+        # side on, keep the patch on the head (behind the lips), not out in front of the snout
+        cx -= math.copysign(0.3 * w * side_on, place.turn) if place.turn else 0.0
+        rx, ry = self.WIDE * w * (1 - 0.35 * side_on), self.TALL * w
+        pad = int(max(rx, ry) * 1.6) + 4
+        x0, y0 = int(max(0, cx - pad)), int(max(0, cy - pad))
+        x1, y1 = int(min(W, cx + pad)), int(min(H, cy + pad))
+        if x1 - x0 < 8 or y1 - y0 < 8:
+            return frame
+        roi = frame[y0:y1, x0:x1]
+        # fill from the surroundings at low resolution (fast, and smooth like fur), then soften
+        k = max(1.0, w / 40.0)
+        small = cv2.resize(roi, (max(4, int((x1 - x0) / k)), max(4, int((y1 - y0) / k))), interpolation=cv2.INTER_AREA)
+        hole = np.zeros(small.shape[:2], np.uint8)
+        cv2.ellipse(hole, (int((cx - x0) / k), int((cy - y0) / k)), (int(rx * 1.05 / k) + 1, int(ry * 1.05 / k) + 1),
+                    place.angle, 0, 360, 255, -1)
+        fill = cv2.inpaint(small, hole, 3, cv2.INPAINT_TELEA)
+        fill = cv2.GaussianBlur(fill, (0, 0), 1.2)
+        fill = cv2.resize(fill, (x1 - x0, y1 - y0), interpolation=cv2.INTER_CUBIC)
+        mask = np.zeros((y1 - y0, x1 - x0), np.float32)
+        cv2.ellipse(mask, (int(cx - x0), int(cy - y0)), (int(rx), int(ry)), place.angle, 0, 360, 1.0, -1)
+        mask = cv2.GaussianBlur(mask, (0, 0), max(1.0, 0.12 * w))[..., None]
+        out = frame.copy()
+        out[y0:y1, x0:x1] = (roi * (1 - mask) + fill * mask).astype(np.uint8)
+        return out
+
+
+def parse_turns(spec: str | None) -> list[tuple[float, float]]:
+    """'0:0,2.5:45,4:90' -> [(0, 0), (2.5, 45), (4, 90)]: seconds:degrees, + = facing frame right."""
+    if not spec:
+        return []
+    keys = []
+    for part in spec.split(","):
+        t, d = part.split(":")
+        keys.append((float(t), float(d)))
+    return sorted(keys)
+
+
+def turn_at(keys: list[tuple[float, float]], t: float) -> float:
+    """Head turn at time t, eased between keyframes (a head turn speeds up and slows down)."""
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for (ta, da), (tb, db) in zip(keys, keys[1:]):
+        if t <= tb:
+            u = (t - ta) / max(1e-6, tb - ta)
+            u = u * u * (3 - 2 * u)
+            return da + (db - da) * u
+    return keys[-1][1]
+
+
 def debug_mark(frame: np.ndarray, place: Place, lost: bool = False) -> np.ndarray:
     img = Image.fromarray(frame)
     d = ImageDraw.Draw(img)
