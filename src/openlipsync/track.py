@@ -268,7 +268,13 @@ def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, li
             continue
         cols = {k: np.interp(np.arange(b - a), idx, [seg[i][k] for i in idx]) for k in keys}
         part = [{k: float(cols[k][i]) for k in keys} for i in range(b - a)]
-        part = _smooth(part, sig)
+        # side on, the landmarks are much noisier: smooth those shots harder
+        side = float(np.median(np.abs(cols["turn_eyes"]))) if "turn_eyes" in cols else 0.0
+        hard = min(1.0, max(0.0, (side - 35) / 30))
+        ssig = dict(sig)
+        for k2, extra in (("x", 2.4), ("y", 2.4), ("angle", 3.0), ("span", 1.5)):
+            ssig[k2] = sig[k2] + extra * hard * scale
+        part = _smooth(part, ssig)
         for i, f in enumerate(part):
             f["lost"] = seg[i] is None
             f["hidden"] = False
