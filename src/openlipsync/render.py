@@ -306,11 +306,12 @@ class PatchCover:
         H, W = frame.shape[:2]
         side_on = min(1.0, abs(place.turn) / 90.0)
         a = math.radians(place.angle)
-        cx = place.x - self.DOWN * w * math.sin(a)
-        cy = place.y + self.DOWN * w * math.cos(a)
+        down = self.DOWN * w * (1 - 0.5 * side_on)      # side on, the real mouth is a thin line
+        cx = place.x - down * math.sin(a)
+        cy = place.y + down * math.cos(a)
         # side on, keep the patch on the head (behind the lips), not out in front of the snout
         cx -= math.copysign(0.3 * w * side_on, place.turn) if place.turn else 0.0
-        rx, ry = self.WIDE * w * (1 - 0.35 * side_on), self.TALL * w
+        rx, ry = self.WIDE * w * (1 - 0.35 * side_on), self.TALL * w * (1 - 0.45 * side_on)
         pad = int(max(rx, ry) * 1.6) + 4
         x0, y0 = int(max(0, cx - pad)), int(max(0, cy - pad))
         x1, y1 = int(min(W, cx + pad)), int(min(H, cy + pad))
@@ -328,7 +329,7 @@ class PatchCover:
         fill = cv2.resize(fill, (x1 - x0, y1 - y0), interpolation=cv2.INTER_CUBIC)
         mask = np.zeros((y1 - y0, x1 - x0), np.float32)
         cv2.ellipse(mask, (int(cx - x0), int(cy - y0)), (int(rx), int(ry)), place.angle, 0, 360, 1.0, -1)
-        mask = cv2.GaussianBlur(mask, (0, 0), max(1.0, 0.12 * w))[..., None]
+        mask = cv2.GaussianBlur(mask, (0, 0), max(1.0, (0.1 - 0.03 * side_on) * w))[..., None]
         out = frame.copy()
         out[y0:y1, x0:x1] = (roi * (1 - mask) + fill * mask).astype(np.uint8)
         return out

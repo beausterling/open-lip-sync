@@ -240,6 +240,8 @@ POINT_PATCH = 2.4      # the remembered look of the subject is this many mouth-w
 POINT_MATCH = 0.5      # how alike (0-1) a spot must look to count as the subject
 POINT_FIND = 0.62      # ... to find it again after a cut or after losing it
 MAX_LOOKS = 6          # remembered looks (the start, plus new angles as it turns)
+POINT_FEAT = 0.5       # motion and size come from features within this fraction of the patch
+POINT_SIZE_S = 0.13    # size smoothing, seconds (a head's size changes slowly)
 
 
 class _Follower:
@@ -250,7 +252,8 @@ class _Follower:
 
     def __init__(self, grays, cuts, width_px, fps):
         self.g, self.cuts, self.fps = grays, set(cuts), fps
-        self.base = float(np.clip(POINT_PATCH * width_px, 32, 240))
+        # (big on a close-up: a patch only as big as the mouth follows the jaw, not the head)
+        self.base = float(np.clip(POINT_PATCH * width_px, 32, 0.8 * min(grays[0].shape[:2])))
         self.looks = []          # (patch, scale at capture, rot at capture)
 
     # -- remembered looks
@@ -290,12 +293,12 @@ class _Follower:
             for ds in (0.94, 1.0, 1.06):
                 t, mask = self._template(look, scale * ds, rot, shrink)
                 half = t.shape[0] / 2 / shrink
-                r = radius + half
-                x0, y0 = int(max(0, cx - r)), int(max(0, cy - r))
-                x1, y1 = int(min(img.shape[1], cx + r)), int(min(img.shape[0], cy + r))
-                if x1 - x0 < 2 * half + 2 or y1 - y0 < 2 * half + 2:
-                    continue
-                win = img[y0:y1, x0:x1]
+                r = int(radius + half) + 1
+                # a window that may hang past the frame edge (edge pixels repeated), so every
+                # size gets tried; skipping the ones that don't fit made the size creep down
+                # whenever the subject was near an edge
+                x0, y0 = int(round(cx)) - r, int(round(cy)) - r
+                win = cv2.getRectSubPix(img, (2 * r, 2 * r), (x0 + r, y0 + r))
                 if shrink < 1:
                     win = cv2.resize(win, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
                 if win.shape[0] < t.shape[0] or win.shape[1] < t.shape[1]:
@@ -322,12 +325,14 @@ class _Follower:
                 shrink = min(1.0, 40.0 / max(1.0, size))
                 t, mask = self._template(look, sc, rr, shrink)
                 small = cv2.resize(img, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA) if shrink < 1 else img
-                if small.shape[0] < t.shape[0] or small.shape[1] < t.shape[1]:
-                    continue
+                # pad by half a template so the subject can be found right at the frame edge
+                p = t.shape[0] // 2
+                small = cv2.copyMakeBorder(small, p, p, p, p, cv2.BORDER_REPLICATE)
                 res = np.nan_to_num(cv2.matchTemplate(small, t, cv2.TM_CCOEFF_NORMED, mask=mask), nan=-1.0)
                 _, score, _, loc = cv2.minMaxLoc(res)
                 if score > best[0]:
-                    best = (float(score), (loc[0] + t.shape[1] / 2) / shrink, (loc[1] + t.shape[0] / 2) / shrink, sc, rr)
+                    best = (float(score), (loc[0] - p + t.shape[1] / 2) / shrink, (loc[1] - p + t.shape[0] / 2) / shrink,
+                            sc, rr)
         if best[0] < POINT_FIND - 0.07:
             return None
         # refine at full detail around the rough hit
@@ -337,7 +342,7 @@ class _Follower:
     def features(self, i, cx, cy, scale):
         cv2 = _need("cv2")
         mask = np.zeros_like(self.g[i])
-        cv2.circle(mask, (int(cx), int(cy)), max(6, int(self.base * scale * 0.5)), 255, -1)
+        cv2.circle(mask, (int(cx), int(cy)), max(6, int(self.base * scale * POINT_FEAT)), 255, -1)
         found = cv2.goodFeaturesToTrack(self.g[i], 80, 0.01, 4, mask=mask)
         return found.astype(np.float32) if found is not None else None
 
@@ -453,7 +458,7 @@ def track_point(src, W: int, H: int, fps: float, n: int, x: float, y: float, wid
         frames.append(None if t is None else
                       {"x": t[0] / s, "y": t[1] / s, "width": width * t[2], "angle": t[3], "turn": 0.0})
     sc = fps / 30
-    filled, _ = _fill_and_smooth(frames, fps, cuts, sigmas={"x": 1.0 * sc, "y": 1.0 * sc, "width": 4.0 * sc,
+    filled, _ = _fill_and_smooth(frames, fps, cuts, sigmas={"x": 1.0 * sc, "y": 1.0 * sc, "width": POINT_SIZE_S * fps,
                                                               "angle": 2.5 * sc, "turn": 0.5})
     found = sum(f is not None for f in frames)
     return {"mode": "point", "fps": fps, "width": W, "height": H, "found": found, "frames": filled,

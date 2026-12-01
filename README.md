@@ -53,11 +53,11 @@ openlipsync sync talking-head.mp4 new-voice.mp3 -o out.mp4
 openlipsync frame pet.mp4 --at 4               # writes a frame with a 0.1 grid, to read x/y off
 openlipsync sync pet.mp4 voice.mp3 --track point --x 0.5 --y 0.52 --at 4 --mouth-width 0.13 -o out.mp4
 
-# (an animal's mouth: on its real mouth, just under the nose, and --mouth-width about the nose's width;
+# (an animal's mouth: on its real mouth, just under the nose, and --mouth-width about 1.3 times the nose's width;
 #  the real mouth is softened under a blurred patch automatically)
 
 # the animal turns its head: say when, in seconds:degrees (+ = facing frame right, 45 = 3/4, 90 = profile)
-openlipsync sync pet.mp4 voice.mp3 --track point --x 0.52 --y 0.7 --at 3 --mouth-width 0.24 --turns 0:0,6:0,7:-40 -o out.mp4
+openlipsync sync pet.mp4 voice.mp3 --track point --x 0.52 --y 0.7 --at 3 --mouth-width 0.32 --turns 0:0,6:0,7:-40 -o out.mp4
 
 # fixed placement, nothing tracked (good for stills)
 openlipsync sync drawing.png voice.mp3 --x 0.5 --y 0.66 --mouth-width 0.3 -o out.mp4
