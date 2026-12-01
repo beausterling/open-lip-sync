@@ -268,6 +268,15 @@ def main(argv=None) -> None:
     _common_look(p)
     p.set_defaults(func=cmd_library)
 
+    p = sub.add_parser("pack", help="turn your own mouth art (images, one picture, or a video) into a sprite pack")
+    p.add_argument("inputs", nargs="+", help="image files, a folder of images, or a video of a mouth")
+    p.add_argument("-o", "--output", default="my-mouth", help="folder to write the pack into")
+    p.add_argument("--size", type=int, default=400, help="canvas size of each PNG")
+    p.add_argument("--fps", type=float, default=8.0, help="frames per second sampled from a video")
+    p.add_argument("--tolerance", type=float, default=40.0, help="how far a colour can be from the background and still be cleared")
+    p.add_argument("--front-only", action="store_true", help="skip the generated 3/4 and profile views")
+    p.set_defaults(func=lambda a: __import__("openlipsync.pack", fromlist=["main"]).main(a))
+
     p = sub.add_parser("frame", help="grab a frame with a placement grid, to pick --x/--y")
     p.add_argument("video")
     p.add_argument("--at", type=float, default=0.0, help="time in seconds")
