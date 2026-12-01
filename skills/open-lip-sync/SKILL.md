@@ -77,7 +77,7 @@ openlipsync frame pet.mp4 --at 4      # find a moment where the subject is clear
 openlipsync sync pet.mp4 voice.mp3 --track point --x 0.65 --y 0.68 --at 4 --mouth-width 0.12 -o out.mp4
 ```
 
-Where to put an animal's mouth: centre `--x` on the muzzle, and put `--y` low on it, about three quarters of the way from the bottom of the nose to the chin, so the top of the cartoon sits just under the nose. Make `--mouth-width` the muzzle's full width, about 2.5 times the nose's width. Too high and too small is the usual mistake. Check a frame before handing it over.
+Where to put an animal's mouth: centre `--x` on the muzzle, and put `--y` low on it, about three quarters of the way from the bottom of the nose to the chin, so the top of the cartoon sits just under the nose. Make `--mouth-width` about 1.5 times the nose's width (for a dog filling a third of the frame, that's around 0.18). Don't go wider than that: a mouth the full width of the muzzle looks like a giant grin. Too high, too small and too big are all common mistakes, so check a frame before handing it over.
 
 - **Both directions:** tracking starts at `--at` and runs forwards and backwards from there.
 - **No drift:** the tool remembers what the subject looks like, so the position and size stay locked on it over long clips while it moves, zooms and turns.
