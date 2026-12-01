@@ -40,6 +40,8 @@ CHIN = 152
 
 SIZE_PER_EYE_SPAN = 0.78   # sprite width per (3D) outer-eye-corner distance, at --mouth-scale 1
 ANALYSIS_WIDTH = 720
+DROP = 0.035              # lip line sits this fraction of the sprite width below the real one
+DROP_PROFILE = 0.07       # extra drop when side on
 
 
 def _need(mod: str):
@@ -70,37 +72,92 @@ def _analysis_size(W: int, H: int) -> tuple[int, int]:
 
 # ---------------------------------------------------------------- face
 
+def _thumb(img: np.ndarray) -> np.ndarray:
+    import cv2
+    return cv2.resize(cv2.cvtColor(img, cv2.COLOR_RGB2HSV), (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+
+def find_cuts(thumbs: list) -> list[int]:
+    """Frame indices where a new shot starts (a hard cut), from how much the picture
+    changes between neighbouring frames compared with its usual change."""
+    if len(thumbs) < 3:
+        return []
+    diffs = np.array([0.0] + [float(np.mean(np.abs(a - b))) for a, b in zip(thumbs, thumbs[1:])])
+    typical = np.median(diffs[1:]) + 1e-6
+    cuts = []
+    for i in range(1, len(diffs)):
+        local = np.median(diffs[max(1, i - 8):i + 9])
+        if diffs[i] > 18 and diffs[i] > 4 * max(typical, local * 0.5) and (not cuts or i - cuts[-1] > 3):
+            cuts.append(i)
+    return cuts
+
+
+def face_jumps(frames: list) -> list[int]:
+    """Cuts between two angles of the same person can look alike to find_cuts; the
+    face itself gives them away: it jumps in place, size or turn in one frame."""
+    out = []
+    prev = None
+    for i, f in enumerate(frames):
+        if f is None:
+            continue
+        if prev is not None and i - prev[0] <= 2:
+            p = prev[1]
+            move = math.hypot(f["x"] - p["x"], f["y"] - p["y"]) / max(1.0, p["span"])
+            grow = abs(f["span"] - p["span"]) / max(1.0, p["span"])
+            spin = abs(f["turn_eyes"] - p["turn_eyes"])
+            if move > 0.35 or grow > 0.15 or spin > 14:
+                out.append(i)
+        prev = (i, f)
+    return out
+
+
 def track_face(src, W: int, H: int, fps: float, n: int, loop: bool = True, progress=None) -> dict:
     _need("cv2")
     mp = _need("mediapipe")
     from mediapipe.tasks.python import BaseOptions, vision
 
     aw, ah = _analysis_size(W, H)
-    opts = vision.FaceLandmarkerOptions(
-        base_options=BaseOptions(model_asset_path=str(face_model())),
-        running_mode=vision.RunningMode.VIDEO, num_faces=1,
-        min_face_detection_confidence=0.4, min_face_presence_confidence=0.4, min_tracking_confidence=0.4,
-    )
-    frames = []
-    lips = []
-    with vision.FaceLandmarker.create_from_options(opts) as lm:
+
+    def options(mode):
+        return vision.FaceLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(face_model())), running_mode=mode, num_faces=1,
+            min_face_detection_confidence=0.35, min_face_presence_confidence=0.35, min_tracking_confidence=0.4)
+
+    frames, lips, thumbs = [], [], []
+    with vision.FaceLandmarker.create_from_options(options(vision.RunningMode.VIDEO)) as lm, \
+            vision.FaceLandmarker.create_from_options(options(vision.RunningMode.IMAGE)) as still:
         for i, img in enumerate(media.read_frames(src, aw, ah, fps, n / fps, loop=loop)):
             if i >= n:
                 break
+            thumbs.append(_thumb(img))
             res = lm.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=img),
                                       int(round(i * 1000 / fps)))
+            mirrored = False
+            if not res.face_landmarks:
+                # MediaPipe often finds a profile facing one way but not the other: try the mirror image
+                flip = np.ascontiguousarray(img[:, ::-1])
+                res = still.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=flip))
+                mirrored = bool(res.face_landmarks)
             if not res.face_landmarks:
                 frames.append(None)
                 lips.append(None)
             else:
                 pts = res.face_landmarks[0]
-                frames.append(_face_frame(pts, W, H))
-                lips.append([(pts[k].x * W, pts[k].y * H) for k in LIPS_OUTER])
+                f = _face_frame(pts, W, H)
+                lp = [(pts[k].x * W, pts[k].y * H) for k in LIPS_OUTER]
+                if mirrored:
+                    f = dict(f, x=W - f["x"], angle=-f["angle"], turn_eyes=-f["turn_eyes"], turn_nose=-f["turn_nose"])
+                    lp = [(W - x, y) for x, y in lp]
+                frames.append(f)
+                lips.append(lp)
             if progress:
                 progress(i + 1, n)
+    cuts = sorted(set(find_cuts(thumbs)) | set(face_jumps(frames)))
+    cuts = [c for i, c in enumerate(cuts) if i == 0 or c - cuts[i - 1] > 3]
     found = sum(f is not None for f in frames)
-    return {"mode": "face", "fps": fps, "width": W, "height": H, "found": found,
-            "frames": _fill_and_smooth(frames, fps), "lips": lips}
+    filled, lips = _fill_and_smooth(frames, fps, cuts, lips)
+    return {"mode": "face", "fps": fps, "width": W, "height": H, "found": found, "cuts": cuts,
+            "frames": filled, "lips": lips}
 
 
 def _face_frame(pts, W: int, H: int) -> dict:
@@ -164,7 +221,7 @@ def track_point(src, W: int, H: int, fps: float, n: int, x: float, y: float, wid
     while len(frames) < n:
         frames.append(dict(frames[-1]) if frames else {"x": x, "y": y, "width": width, "angle": 0.0, "turn": 0.0})
     return {"mode": "point", "fps": fps, "width": W, "height": H, "found": n,
-            "frames": _smooth(frames, {"x": 1.0, "y": 1.0, "width": 2.0, "angle": 2.0})}
+            "frames": _smooth(frames, {"x": 1.0, "y": 1.0, "width": 2.0, "angle": 2.0}), "cuts": []}
 
 
 # ---------------------------------------------------------------- clean-up
@@ -188,25 +245,43 @@ def _smooth(frames: list[dict], sigmas: dict) -> list[dict]:
     return out
 
 
-def _fill_and_smooth(frames: list, fps: float) -> list[dict]:
-    """Fill frames where the face was lost (linear between neighbours, held at the
-    ends), then smooth out landmark jitter."""
-    idx = [i for i, f in enumerate(frames) if f is not None]
-    if not idx:
-        return []
-    keys = list(frames[idx[0]].keys())
-    filled = []
-    for key in keys:
-        known = np.array([frames[i][key] for i in idx], float)
-        filled.append(np.interp(np.arange(len(frames)), idx, known))
-    out = [{k: float(filled[j][i]) for j, k in enumerate(keys)} for i in range(len(frames))]
+def _fill_and_smooth(frames: list, fps: float, cuts: list[int] | None = None, lips: list | None = None):
+    """Per shot (cuts split the video into shots, and nothing is blended across a
+    cut): fill frames where the face was lost (linear between neighbours, held at
+    the shot's ends), then smooth out landmark jitter. A shot with no face at all
+    gets hidden=True. Lips polygons are filled the same way so the real mouth is
+    covered on every frame."""
+    n = len(frames)
+    bounds = [0] + sorted(c for c in (cuts or []) if 0 < c < n) + [n]
+    keys = next((list(f.keys()) for f in frames if f is not None), None)
+    out: list[dict] = []
+    out_lips: list = [None] * n
     scale = fps / 30
-    out = _smooth(out, {"x": 0.8 * scale, "y": 0.8 * scale, "span": 3 * scale, "angle": 2 * scale,
-                        "turn_eyes": 2.5 * scale, "turn_nose": 2.5 * scale})
-    lost = [f is None for f in frames]
-    for f, gone in zip(out, lost):
-        f["lost"] = gone
-    return out
+    sig = {"x": 0.6 * scale, "y": 0.6 * scale, "span": 2.5 * scale, "angle": 1.5 * scale,
+           "turn_eyes": 2.0 * scale, "turn_nose": 2.0 * scale}
+    for a, b in zip(bounds, bounds[1:]):
+        seg = frames[a:b]
+        idx = [i for i, f in enumerate(seg) if f is not None]
+        if not idx or keys is None:
+            out += [{"hidden": True, "lost": True, "cut": i == 0 and a > 0} for i in range(b - a)]
+            continue
+        cols = {k: np.interp(np.arange(b - a), idx, [seg[i][k] for i in idx]) for k in keys}
+        part = [{k: float(cols[k][i]) for k in keys} for i in range(b - a)]
+        part = _smooth(part, sig)
+        for i, f in enumerate(part):
+            f["lost"] = seg[i] is None
+            f["hidden"] = False
+            f["cut"] = i == 0 and a > 0
+        out += part
+        if lips is not None:
+            lidx = [i for i in idx if lips[a + i] is not None]
+            if lidx:
+                arr = np.array([lips[a + i] for i in lidx], float)          # (k, points, 2)
+                flat = arr.reshape(len(lidx), -1)
+                filled = np.stack([np.interp(np.arange(b - a), lidx, flat[:, j]) for j in range(flat.shape[1])], 1)
+                for i in range(b - a):
+                    out_lips[a + i] = filled[i].reshape(-1, 2).tolist()
+    return out, out_lips
 
 
 # ---------------------------------------------------------------- track -> placement
@@ -214,7 +289,11 @@ def _fill_and_smooth(frames: list, fps: float) -> list[dict]:
 def placements(track: dict, mouth_scale: float = 1.0, profile_at: float = 70.0, turn_source: str = "eyes"):
     """Turn a raw track into per-frame (x, y, width, angle, turn)."""
     out = []
-    for f in track["frames"]:
+    lips_all = track.get("lips") or []
+    for i, f in enumerate(track["frames"]):
+        if f.get("hidden"):
+            out.append(None)
+            continue
         if track["mode"] == "face":
             if turn_source == "eyes":
                 t = f["turn_eyes"]
@@ -226,8 +305,23 @@ def placements(track: dict, mouth_scale: float = 1.0, profile_at: float = 70.0, 
             t = max(-90.0, min(90.0, t * 90.0 / profile_at))
             # the eye line can't measure tilt once one eye is hidden: fade it out toward profile
             trust = max(0.0, min(1.0, 2.2 * math.cos(math.radians(min(90.0, abs(f[turn_key(turn_source)]) * 90.0 / profile_at)))))
-            out.append({"x": f["x"], "y": f["y"], "width": f["span"] * SIZE_PER_EYE_SPAN * mouth_scale,
-                        "angle": f["angle"] * trust, "turn": t})
+            width = f["span"] * SIZE_PER_EYE_SPAN * mouth_scale
+            # the cartoon opens mostly downward: sit its lip line a touch below the real one,
+            # along the face's own "down" (which tilts with the head)
+            # (more so as the head turns: in profile the opening hangs below the lip line)
+            side_on = abs(math.sin(math.radians(t)))
+            drop = width * (DROP + DROP_PROFILE * side_on ** 2)
+            ang = math.radians(f["angle"] * trust)
+            x = f["x"]
+            lp = lips_all[i] if i < len(lips_all) else None
+            if lp and abs(t) > 45:
+                # side on, the real lips stick out past the inner lip line: put the
+                # cartoon's front edge at the very front of the lips so it covers them
+                xs = [q[0] for q in lp]
+                front = max(xs) if t > 0 else min(xs)
+                x += (front - x) * min(1.0, (abs(t) - 45) / 35)
+            out.append({"x": x - drop * math.sin(ang), "y": f["y"] + drop * math.cos(ang),
+                        "width": width, "angle": f["angle"] * trust, "turn": t})
         else:
             out.append({"x": f["x"], "y": f["y"], "width": f["width"] * mouth_scale,
                         "angle": f["angle"], "turn": f.get("turn", 0.0)})

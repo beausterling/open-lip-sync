@@ -70,7 +70,9 @@ def _track(args, src, W, H, fps, n):
         print(f"openlipsync: no face found ({raw['found']} frames); placing the mouth by --x/--y instead. "
               "For animals and objects try --track point --x .. --y ..", file=sys.stderr)
         return None, None
-    places = [Place(**p) for p in trk.placements(raw, args.mouth_scale, args.profile_at)]
+    places = [Place(**p) if p else None for p in trk.placements(raw, args.mouth_scale, args.profile_at)]
+    if raw.get("cuts"):
+        print(f"openlipsync: {len(raw['cuts'])} cuts found; the mouth jumps to the new spot at each one", file=sys.stderr)
     while len(places) < n:
         places.append(places[-1])
     return places, raw
@@ -104,7 +106,11 @@ def cmd_sync(args) -> None:
         last = frame
         p = tracked[i] if tracked else place.at(i / fps)
         if cover and i < len(raw["lips"]) and raw["lips"][i]:
-            frame = cover_mouth(frame, raw["lips"][i])
+            frame = cover_mouth(frame, raw["lips"][i], p.turn if p else 0.0)
+        if p is None:  # a shot with no face in it: no mouth
+            writer.write(frame)
+            _progress(i + 1, n, t0)
+            continue
         sprite, ax, ay = pack.get(tl.shapes[i], p) if pack else sprite_for(pose, p, style)
         out = composite(frame, sprite, p.x, p.y, ax, ay)
         if args.debug:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -158,34 +159,65 @@ class SpritePack:
         return self._cache[key]
 
 
-def cover_mouth(frame: np.ndarray, lips: list, grow: float = 0.08) -> np.ndarray:
-    """Hide the real lips under real skin: copy the patch of skin just below the
-    mouth (chin), and Poisson-blend it over the lips so colour and light match while
-    stubble, pores and grain stay. Falls back to inpainting near the frame edge."""
+def cover_mouth(frame: np.ndarray, lips: list, turn: float = 0.0) -> np.ndarray:
+    """Hide the real lips under real skin. The lip outline is stretched past the
+    corners (where lips meet, the real mouth tends to peek out), then filled with a
+    nearby patch of the person's own skin, Poisson-blended so colour and light match
+    while stubble, pores and grain stay. Of a few nearby patches (under the lip, and
+    toward the near cheek when the head is turned), the one whose surroundings best
+    match the mouth's surroundings is used."""
     import cv2
     pts = np.array(lips, np.float32)
+    if len(pts) < 12:
+        return frame
     c = pts.mean(0)
-    pts = c + (pts - c) * (1 + grow)
+    axis = pts[10] - pts[0]                      # corner to corner (landmarks 61 -> 291)
+    mouth_w = float(np.linalg.norm(axis)) + 1e-6
+    axis /= mouth_w
+    perp = np.array([-axis[1], axis[0]])
+    rel = pts - c
+    along, across = rel @ axis, rel @ perp
+    stretch = np.full(len(pts), 1.22)
+    if abs(turn) > 35:
+        # turned: don't stretch the front corner out past the face into the background
+        front = rel[:, 0] * np.sign(turn) > 0
+        stretch[front] = 1.0 + 0.22 * max(0.0, (60 - abs(turn)) / 25)
+    pts = c + np.outer(along * stretch, axis) + np.outer(across * 1.12, perp)
     H, W = frame.shape[:2]
-    x0, y0 = np.floor(pts.min(0)).astype(int)
-    x1, y1 = np.ceil(pts.max(0)).astype(int)
-    pad = max(3, int((x1 - x0) * 0.06))
-    x0, y0, x1, y1 = x0 - pad, y0 - pad, x1 + pad, y1 + pad
-    if x0 < 1 or y0 < 1 or x1 > W - 1 or x1 - x0 < 6 or y1 - y0 < 4:
+    pad = max(4, int(mouth_w * 0.12))
+    x0, y0 = np.floor(pts.min(0)).astype(int) - pad
+    x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
+    if x0 < 1 or y0 < 1 or x1 > W - 1 or y1 > H - 1 or x1 - x0 < 8 or y1 - y0 < 6:
         return frame
     mask = np.zeros((y1 - y0, x1 - x0), np.uint8)
     cv2.fillPoly(mask, [np.round(pts - [x0, y0]).astype(np.int32)], 255)
-    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, pad // 2))
-    shift = int((y1 - y0) * 1.05)  # the skin just under the lower lip
-    if y1 + shift <= H - 1:
-        src = np.ascontiguousarray(frame[y0 + shift:y1 + shift, x0:x1])
-        center = ((x0 + x1) // 2, (y0 + y1) // 2)
+    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(1, pad // 3))
+    ring = cv2.dilate(mask, np.ones((3, 3), np.uint8), iterations=max(2, pad // 2)) & ~mask
+    ring_sel = ring > 0
+    dst_ring = frame[y0:y1, x0:x1][ring_sel].astype(np.float32)
+
+    h = y1 - y0
+    side = -1 if turn > 0 else 1                 # the near cheek is opposite the way the face points
+    dx = int(side * min(1.0, abs(math.sin(math.radians(turn))) * 1.4) * mouth_w * 0.55)
+    best, best_cost = None, None
+    for ox, oy in ((0, int(h * 1.0)), (dx, int(h * 0.95)), (dx, int(h * 0.5)), (int(dx * 1.4), 0),
+                   (0, int(h * 0.75))):
+        sx0, sy0 = x0 + ox, y0 + oy
+        if sx0 < 1 or sy0 < 1 or sx0 + (x1 - x0) > W - 1 or sy0 + h > H - 1 or (ox == 0 and oy == 0):
+            continue
+        src = frame[sy0:sy0 + h, sx0:sx0 + (x1 - x0)]
+        # how alike the patch's surroundings are to the mouth's: colour and texture
+        cost = float(np.mean(np.abs(src[ring_sel].astype(np.float32) - dst_ring.mean(0)))) + \
+            0.5 * abs(float(src.astype(np.float32).std()) - float(dst_ring.std()))
+        if best_cost is None or cost < best_cost:
+            best, best_cost = np.ascontiguousarray(src), cost
+    if best is not None:
         try:
-            return cv2.seamlessClone(src, frame, mask, center, cv2.NORMAL_CLONE)
+            return cv2.seamlessClone(best, frame, mask, ((x0 + x1) // 2, (y0 + y1) // 2), cv2.NORMAL_CLONE)
         except cv2.error:
             pass
     roi = np.ascontiguousarray(frame[y0:y1, x0:x1])
-    frame[y0:y1, x0:x1] = cv2.inpaint(roi, mask, max(3, pad), cv2.INPAINT_TELEA)
+    frame[y0:y1, x0:x1] = cv2.inpaint(roi, mask, pad, cv2.INPAINT_TELEA)
     return frame
 
 

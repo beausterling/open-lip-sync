@@ -45,9 +45,28 @@ def test_sprite_pack_picks_and_mirrors(tmp_path):
 def test_face_track_fills_gaps_and_scales_turn():
     f = {"x": 100.0, "y": 200.0, "span": 100.0, "angle": 0.0, "turn_eyes": 35.0, "turn_nose": 0.0}
     frames = [dict(f), None, None, dict(f, x=130.0, turn_eyes=70.0)]
-    out = _fill_and_smooth(frames, 30)
+    out, _ = _fill_and_smooth(frames, 30)
     assert len(out) == 4 and out[1]["lost"] and not out[0]["lost"]
     assert 100 < out[1]["x"] < 130
     places = placements({"mode": "face", "frames": out}, profile_at=70)
     assert places[-1]["turn"] > places[0]["turn"]
     assert all(p["width"] > 0 for p in places)
+
+
+def test_cuts_split_shots():
+    a = {"x": 100.0, "y": 200.0, "span": 100.0, "angle": 0.0, "turn_eyes": 0.0, "turn_nose": 0.0}
+    b = dict(a, x=500.0)
+    frames = [dict(a)] * 5 + [None, dict(b)] + [dict(b)] * 4
+    out, _ = _fill_and_smooth(frames, 30, cuts=[5])
+    assert out[4]["x"] == 100.0           # nothing blended across the cut
+    assert out[5]["x"] == 500.0 and out[5]["cut"]   # new shot starts at the new spot
+    out, _ = _fill_and_smooth([dict(a)] * 3 + [None] * 3, 30, cuts=[3])
+    assert out[4]["hidden"]               # a shot with no face gets no mouth
+
+
+def test_find_cuts():
+    from openlipsync.track import find_cuts
+    rng = np.random.default_rng(0)
+    a, b = rng.uniform(0, 255, (48, 48, 3)), rng.uniform(0, 255, (48, 48, 3))
+    thumbs = [a + rng.normal(0, 1, a.shape) for _ in range(10)] + [b + rng.normal(0, 1, b.shape) for _ in range(10)]
+    assert find_cuts(thumbs) == [10]

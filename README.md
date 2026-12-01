@@ -53,7 +53,7 @@ Placement and tracking:
 - `--track auto|face|point|none`: `auto` (the default) follows a face, unless you give `--x/--y`.
 - `--mouth-scale 1.2`: with face tracking, makes the mouth bigger or smaller relative to the face.
 - `--profile-at 70`: how far the measured head turn must go (in degrees) to count as a full side profile. Lower it if profiles show the 3/4 mouth.
-- `--no-cover`: face tracking hides the real lips by copying the skin from just below them and blending it in (Poisson blending), so stubble and skin texture stay and only the cartoon mouth shows. This turns that off.
+- `--no-cover`: face tracking hides the real lips on every frame, corners included, by copying a nearby patch of the person's own skin over them and blending it in (Poisson blending). Stubble and skin texture stay, and only the cartoon mouth shows. Of a few nearby patches (under the lip, and toward the near cheek when the head is turned), it picks the one whose surroundings best match. This turns the cover off.
 - `--save-track t.json` / `--track-file t.json`: track once, then re-render instantly.
 - `--debug`: draws the tracked point, turn, tilt and size on the video. Red means the face was lost there and the position is filled in.
 - `--x --y --mouth-width --angle --turn`: manual placement. Values up to 1 are fractions of the frame; bigger values are pixels. `--turn 45` draws a 3/4 mouth and `--turn 90` a profile (negative values face left).
@@ -107,7 +107,7 @@ Files are named `ah.png` (front), `ah_34_right.png`, `ah_34_left.png`, `ah_profi
 2. **Sounds.** Each word becomes phonemes (the CMU pronouncing dictionary, plus spelling rules for names and slang). The phonemes are spread across the word's time, with vowels held longer than consonants.
 3. **Shapes.** Each phoneme maps to one of the nine shapes. For each video frame, the shape that covers most of the frame wins. M, B, P and F, V get priority because they're short but your eye looks for them. Shapes appear 40 ms before their sound, the way animators lead.
 4. **Loudness check.** Where whisper says a word is still going but the audio is silent, the mouth closes. Where there's sound but no word (a laugh, a grunt), loudness drives the mouth.
-5. **Place.** Face tracking (MediaPipe's face landmarks, run on a 720-pixel copy of each frame) gives the lip line, the head's tilt and how far it's turned. The mouth's size comes from the 3D distance between the outer eye corners, which stays the same as the head turns. Frames where the face is lost are filled in from the frames on either side, and everything is smoothed to remove jitter. Point tracking follows the texture around your starting point with optical flow, so it keeps up with moves, zooms and rotation.
+5. **Place.** Face tracking (MediaPipe's face landmarks, run on a 720-pixel copy of each frame) gives the lip line, the head's tilt and how far it's turned. The mouth's size comes from the 3D distance between the outer eye corners, which stays the same as the head turns. If no face is found, it tries again on a mirrored copy of the frame, because MediaPipe often finds a profile facing one way but not the other. Hard cuts are detected, either from the picture changing all at once or from the face jumping in place, size or angle between two frames. Each shot is then handled on its own: at a cut, the mouth jumps straight to the face in the new shot instead of sliding there, and a shot with no face gets no mouth. Within a shot, frames where the face is lost are filled in from the frames on either side, and everything is smoothed to remove jitter. Side on, the cartoon's front edge is placed at the very front of the real lips, and the mouth sits a little lower, because a cartoon mouth opens by dropping its jaw. Point tracking follows the texture around your starting point with optical flow, so it keeps up with moves, zooms and rotation.
 6. **Draw.** The mouth is drawn in code at 4x size and scaled down for clean edges, turned to match the head, laid over each frame and muxed with the new audio by ffmpeg.
 
 `--engine energy` skips steps 1 to 3 and uses only loudness and hiss. It's less accurate but works for any language, singing, animal sounds or gibberish. It also runs if whisper isn't installed.
@@ -128,7 +128,7 @@ Use it to drive mouths in other tools (HyperFrames, Remotion, After Effects, Ble
 ## Roadmap
 
 - Animal face detection, so pets don't need a starting point
-- Better profile tracking (MediaPipe loses faces past about 75 degrees, and those frames are filled in)
+- Re-finding the subject after a cut in point-tracking mode (face mode already does)
 - Several faces in one shot, each with its own voice
 - More mouth styles (lips, beak, monster) and emotion variants (smile, frown, shout)
 - A small web app: drop a video and an audio file, click the mouth, download
