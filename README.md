@@ -13,14 +13,33 @@ Full demos with sound: [head turns](examples/demo-head-turns.mp4), [moving dog](
 ## Install
 
 ```bash
-brew install ffmpeg whisper-cpp        # whisper-cpp is optional, but it's what makes the mouth follow the words
-git clone https://github.com/beausterling/open-lip-sync && cd open-lip-sync
-uv venv --python 3.12 && uv pip install -e ".[track]"   # or: pip install -e ".[track]"
+brew install ffmpeg whisper-cpp uv     # whisper-cpp is optional, but it's what makes the mouth follow the words
+uv tool install --python 3.12 "openlipsync[track] @ git+https://github.com/beausterling/open-lip-sync"
 ```
 
-`[track]` adds face and point tracking (MediaPipe and OpenCV, which need Python 3.10 to 3.12). Without it, you place the mouth by hand.
+`[track]` adds face and point tracking (MediaPipe and OpenCV, which need Python 3.10 to 3.12). Without it, you place the mouth by hand. To work on the code instead, clone the repo and run `uv venv --python 3.12 && uv pip install -e ".[track]"`.
 
 The first run downloads a small Whisper speech model (`base.en`, about 150 MB) and the face model (4 MB) into `~/.cache/openlipsync`.
+
+## Use it from your AI agent
+
+open-lip-sync comes with a skill for Claude Code, Codex, Hermes and other agents that read `SKILL.md` files. Paste this to your agent:
+
+```text
+Install the open-lip-sync skill from https://github.com/beausterling/open-lip-sync:
+download its skills/open-lip-sync folder into my agent's skills folder
+(Claude Code: ~/.claude/skills, Codex: ~/.codex/skills, Hermes: ~/.hermes/skills),
+then follow that SKILL.md to install the openlipsync tool and check that it runs.
+```
+
+After that, you can ask for "make this video of my dog say this voice line" or "lip sync my clip to this ElevenLabs file", and the agent knows how.
+
+To do it by hand:
+
+```bash
+git clone --depth 1 https://github.com/beausterling/open-lip-sync /tmp/ols
+cp -r /tmp/ols/skills/open-lip-sync ~/.claude/skills/     # or ~/.codex/skills, ~/.hermes/skills
+```
 
 ## Quick start
 
@@ -46,6 +65,7 @@ The output is the original video with the new audio and the mouth on top. It run
 | `mouth AUDIO` | Renders only the mouth, on a transparent `.mov` (ProRes 4444) or `.webm`, or on a solid colour (`--background 00ff00`), so you can drop it into any editor |
 | `timeline AUDIO` | Analyses the audio into a JSON of words and mouth cues |
 | `library` | Draws every mouth shape in every view on one sheet. `--export DIR` writes one PNG per shape and view instead |
+| `pack ART -o DIR` | Turns your own mouth art (a folder of images, one picture, or a video) into a mouth library for `--sprites` |
 | `frame VIDEO` | Grabs a frame with a placement grid, so you can read off `--x` and `--y` |
 
 Placement and tracking:
@@ -91,12 +111,44 @@ Each shape is a handful of numbers in [`src/openlipsync/mouth.py`](src/openlipsy
 
 The views aren't separate drawings. The mouth is wrapped around an imaginary head: as it turns, the far side squashes and then disappears behind the cheek, and the near side stays full size. Any angle in between renders too, so a head turning on camera turns the mouth smoothly. The squash is cheated a little, so a profile mouth stays readable rather than going paper thin.
 
-### Your own drawings
+### Your own mouth art
+
+Have your own mouth or smile? Turn it into a mouth library with one command, then pass it with `--sprites`:
 
 ```bash
-openlipsync library --export my-mouth --size 400   # 45 PNGs to start from: 9 shapes x 5 views
-# redraw them in any app, keeping the file names and the lip line at the same height
+openlipsync pack my-art/ -o my-mouth            # a folder of images (any names)
+openlipsync pack smile.png -o my-mouth          # one picture
+openlipsync pack mouth-loop.mp4 -o my-mouth     # a video of an animated mouth
 openlipsync sync clip.mp4 voice.wav --sprites my-mouth
+```
+
+How it turns your art into a library:
+
+1. **Cut out.** Transparent PNGs keep their alpha. On a plain background, the background colour is cleared, but only where it touches the edge, so white teeth inside a dark mouth stay. Use `--tolerance 60` for an uneven background.
+2. **Measure.** Each mouth gets a width and an openness (its height against the widest mouth).
+3. **Assign.** Files named after a shape (`ah.png`, `mouth_oo.png`) keep that shape. Every other shape takes the picture or video frame that fits it best: the most closed is `rest`, the most open is `ah`, the narrow round ones are `oo` and `oh`, and the wide flat one is `ee`. With a single picture, every shape is made by stretching or squashing that one drawing.
+4. **Line up.** Every mouth is scaled by the same amount, centred, and set on the same lip line. Open mouths drop down like a jaw.
+5. **Turn.** The 3/4 and side-profile views are made by squeezing the far side of each front drawing, the way the built-in mouth turns. Left views are mirrored.
+
+It writes `preview.jpg` next to the PNGs. Check it, and if a shape picked the wrong picture, rename that file to the shape's name and run `pack` again.
+
+**Key for your agent.** Paste this, along with your files:
+
+```text
+Use open-lip-sync to turn my mouth art into a sprite pack:
+1. Put my files in one folder. If you can tell which mouth shape a picture is, name it after
+   the shape: rest, mbp, ee, eh, ah, oh, oo, fv, l (see the shape table in the README).
+2. If the background isn't plain or transparent, cut the mouth out first.
+3. Run: openlipsync pack <folder, picture or video> -o my-mouth
+4. Open my-mouth/preview.jpg. If a shape looks wrong, rename the right picture to that
+   shape's name and run pack again.
+5. Use it: openlipsync sync <video> <audio> --sprites my-mouth -o out.mp4
+```
+
+You can also start from the built-in mouths and redraw them:
+
+```bash
+openlipsync library --export my-mouth --size 400   # 45 PNGs: 9 shapes x 5 views
 ```
 
 Files are named `ah.png` (front), `ah_34_right.png`, `ah_34_left.png`, `ah_profile_right.png` and `ah_profile_left.png`. Anything missing falls back: a missing left or right view is mirrored from the other side, a missing view uses the front drawing, and a missing shape uses a similar one. So a pack of just `rest.png`, `ee.png` and `ah.png` still works.
@@ -125,13 +177,26 @@ Files are named `ah.png` (front), `ah_34_right.png`, `ah_34_left.png`, `ah_profi
 
 Use it to drive mouths in other tools (HyperFrames, Remotion, After Effects, Blender), or pass it back with `--timeline`.
 
+## Vision
+
+open-lip-sync starts with flat cartoon mouths because they're simple, fast and run anywhere. The goal is bigger: open lip sync for every look, from 2D animation to 3D characters to live action, all open source and running on your own machine.
+
 ## Roadmap
 
 - Animal face detection, so pets don't need a starting point
 - Re-finding the subject after a cut in point-tracking mode (face mode already does)
 - Several faces in one shot, each with its own voice
 - More mouth styles (lips, beak, monster) and emotion variants (smile, frown, shout)
+- 3D: mouth shapes as blendshapes or visemes for 3D characters (Blender, glTF, game engines)
+- Live action: photoreal mouths that match the person
+- Speed: reuse drawn mouths across frames, a lighter lip cover, and drawing frames on several CPU cores
 - A small web app: drop a video and an audio file, click the mouth, download
+
+## Contributing
+
+Pull requests are welcome: new mouth styles, better tracking, speed-ups, 3D and live-action experiments, docs and bug fixes. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Anyone who contributes valuable code that gets merged earns a permanent mention on the official open-lip-sync website once it's live, if they want one.
 
 ## License
 
