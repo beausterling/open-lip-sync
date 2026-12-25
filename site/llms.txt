@@ -2,11 +2,11 @@
 
 > Open Lip Sync (openlipsync) is a free, open-source (MIT) command-line tool that lip syncs any video, photo or drawing to any voice file by drawing a talking 2D cartoon mouth on it: a flat black mouth with white teeth and a red tongue. It runs offline on macOS and Linux.
 
-- Website: https://openlipsync.com/
-- Source code: https://github.com/beausterling/open-lip-sync
-- Agent skill (Claude Code, Codex, Hermes): https://github.com/beausterling/open-lip-sync/tree/main/skills/open-lip-sync
-- Creator: Beau Sterling (https://beausterling.xyz/)
-- Support the project: https://buymeacoffee.com/beausterling
+- [Website](https://openlipsync.com/): the landing page with demos and FAQ
+- [Source code](https://github.com/beausterling/open-lip-sync): the GitHub repo, MIT license
+- [Agent skill](https://github.com/beausterling/open-lip-sync/tree/main/skills/open-lip-sync): lets Claude Code, Codex or Hermes run it for you
+- [Creator: Beau Sterling](https://beausterling.xyz/)
+- [Support the project](https://buymeacoffee.com/beausterling)
 
 ## What it does
 
